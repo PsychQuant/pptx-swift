@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `TextRunProperties.eastAsianFontName`: the East Asian typeface of a run, written as `<a:ea>` after `<a:latin>` and read back (#19). A run of mixed Chinese and Latin text needs both; with only `fontName`, CJK glyphs fall back to the theme font.
+- `PptxReader` reads the text frame insets (`lIns`／`tIns`／`rIns`／`bIns` → `BodyProperties.margins`) and autofit (`a:normAutofit` → `.shrinkText`, `a:noAutofit` → `.noAutoFit`) (#19).
+
+### Changed
+
+- `PptxWriter` writes `TextBody.bodyProperties` (#19): `wrap`, the four insets, `anchor` and the autofit child (`.shrinkText` → `<a:normAutofit/>`, `.noAutoFit` → `<a:noAutofit/>`; `.normal` writes none). It always wrote a bare `<a:bodyPr/>` before, so a file whose text frames carry `wrap`／`anchor` now keeps them through a read and write, and a text box built in code with these fields set gains them in its output. Default properties still produce `<a:bodyPr/>`.
+
 ## [0.6.0] - 2026-09-25
 
 ### ⚠️ Source-breaking and behavior changes

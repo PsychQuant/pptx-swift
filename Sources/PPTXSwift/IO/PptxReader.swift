@@ -1094,6 +1094,19 @@ public struct PptxReader {
         if let bodyPr = try txBody.nodes(forXPath: "*[local-name()='bodyPr']").first as? XMLElement {
             textBody.bodyProperties.wrap = bodyPr.attribute(forName: "wrap")?.stringValue
             textBody.bodyProperties.anchor = bodyPr.attribute(forName: "anchor")?.stringValue
+            let inset: (String) -> Int? = { name in
+                bodyPr.attribute(forName: name)?.stringValue.flatMap { Int($0) }
+            }
+            let margins = TextMargins(top: inset("tIns"), bottom: inset("bIns"),
+                                      left: inset("lIns"), right: inset("rIns"))
+            if margins.top != nil || margins.bottom != nil || margins.left != nil || margins.right != nil {
+                textBody.bodyProperties.margins = margins
+            }
+            if try !bodyPr.nodes(forXPath: "*[local-name()='normAutofit']").isEmpty {
+                textBody.bodyProperties.autoFit = .shrinkText
+            } else if try !bodyPr.nodes(forXPath: "*[local-name()='noAutofit']").isEmpty {
+                textBody.bodyProperties.autoFit = .noAutoFit
+            }
         }
 
         // Paragraphs
@@ -1168,6 +1181,9 @@ public struct PptxReader {
             // Font
             if let latin = try rPr.nodes(forXPath: "*[local-name()='latin']").first as? XMLElement {
                 run.properties.fontName = latin.attribute(forName: "typeface")?.stringValue
+            }
+            if let eastAsian = try rPr.nodes(forXPath: "*[local-name()='ea']").first as? XMLElement {
+                run.properties.eastAsianFontName = eastAsian.attribute(forName: "typeface")?.stringValue
             }
         }
 
