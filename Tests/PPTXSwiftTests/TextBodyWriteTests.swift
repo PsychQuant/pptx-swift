@@ -116,3 +116,28 @@ struct TextBodyWriteTests {
         #expect(back.bodyProperties.margins?.right == 4)
     }
 }
+
+/// The package skeleton `PptxWriter` produces must be one PowerPoint opens
+/// without repairing. `CT_SlideMaster` requires `p:clrMap`; without it
+/// PowerPoint repairs the file on open (LibreOffice and python-pptx do not
+/// mind, so nothing else caught it).
+struct PackageSkeletonTests {
+    @Test func slideMasterDeclaresAColorMapAfterCSld() throws {
+        let url = TemporaryPPTX.url("skeleton")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try PptxWriter.write(PptxWriter.createNew(), to: url)
+        let package = try PackageInspector(url)
+        defer { package.cleanup() }
+        let master = try package.xml("ppt/slideMasters/slideMaster1.xml")
+        let children = (master.rootElement()?.children ?? []).compactMap { ($0 as? XMLElement)?.localName }
+        #expect(children == ["cSld", "clrMap", "sldLayoutIdLst"])
+        let clrMap = try #require(try master.nodes(forXPath: "/*/*[local-name()='clrMap']").first as? XMLElement)
+        let expected = ["bg1": "lt1", "tx1": "dk1", "bg2": "lt2", "tx2": "dk2",
+                        "accent1": "accent1", "accent2": "accent2", "accent3": "accent3",
+                        "accent4": "accent4", "accent5": "accent5", "accent6": "accent6",
+                        "hlink": "hlink", "folHlink": "folHlink"]
+        for (name, value) in expected {
+            #expect(clrMap.attribute(forName: name)?.stringValue == value, "\(name)")
+        }
+    }
+}
