@@ -341,6 +341,7 @@ public struct PptxWriter {
                      xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
                      xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
           <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
+          <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
           <p:sldLayoutIdLst>
             <p:sldLayoutId id="2147483649" r:id="rId1"/>
           </p:sldLayoutIdLst>
@@ -965,6 +966,9 @@ public struct PptxWriter {
                 if let font = run.properties.fontName {
                     rPrChildren += "<a:latin typeface=\"\(escapeXML(font))\"/>"
                 }
+                if let font = run.properties.eastAsianFontName {
+                    rPrChildren += "<a:ea typeface=\"\(escapeXML(font))\"/>"
+                }
 
                 let rPrXML = rPrAttrs.isEmpty && rPrChildren.isEmpty
                     ? "<a:rPr lang=\"en-US\" dirty=\"0\"/>"
@@ -984,7 +988,29 @@ public struct PptxWriter {
             paragraphsXML = "<a:p><a:endParaRPr lang=\"en-US\"/></a:p>"
         }
 
-        return "<\(wrappingElement)><a:bodyPr/><a:lstStyle/>\(paragraphsXML)</\(wrappingElement)>"
+        return "<\(wrappingElement)>\(serializeBodyProperties(textBody.bodyProperties))<a:lstStyle/>\(paragraphsXML)</\(wrappingElement)>"
+    }
+
+    /// `a:bodyPr` from the typed fields: `wrap`, the four insets, `anchor`, and
+    /// the autofit child. Default properties stay the bare `<a:bodyPr/>` the
+    /// writer always produced.
+    private static func serializeBodyProperties(_ properties: BodyProperties) -> String {
+        var attrs = ""
+        if let wrap = properties.wrap { attrs += " wrap=\"\(escapeXML(wrap))\"" }
+        if let margins = properties.margins {
+            if let left = margins.left { attrs += " lIns=\"\(left)\"" }
+            if let top = margins.top { attrs += " tIns=\"\(top)\"" }
+            if let right = margins.right { attrs += " rIns=\"\(right)\"" }
+            if let bottom = margins.bottom { attrs += " bIns=\"\(bottom)\"" }
+        }
+        if let anchor = properties.anchor { attrs += " anchor=\"\(escapeXML(anchor))\"" }
+        let autoFit: String
+        switch properties.autoFit {
+        case .shrinkText: autoFit = "<a:normAutofit/>"
+        case .noAutoFit: autoFit = "<a:noAutofit/>"
+        case .normal, nil: autoFit = ""
+        }
+        return autoFit.isEmpty ? "<a:bodyPr\(attrs)/>" : "<a:bodyPr\(attrs)>\(autoFit)</a:bodyPr>"
     }
 
     // MARK: - Media
