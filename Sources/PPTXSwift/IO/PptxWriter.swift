@@ -63,6 +63,8 @@ public struct PptxWriter {
     ///   fragment (#12 review C1) — that references a relationship; a raw
     ///   fragment that does not parse; a preset geometry whose `prst` is a
     ///   `ShapeGeometry` sentinel. See `WriteBlocker` for why each is refused.
+    ///   A table's raw fragments (`a:tblPr`／`a:tcPr`／`a:extLst`, #17) are
+    ///   held to the same two checks as the `spPr` ones.
     ///
     /// relationship 引用一律拒絕、不嘗試重新配號：pptx-swift 每張投影片的 rels
     /// 都從頭配置（`SlideImageRelationships` 從 rId2 起算，#1 既有設計），無法
@@ -883,6 +885,19 @@ public struct PptxWriter {
         return "<a:srcRect\(attributes)/>"
     }
 
+    /// 表格的 `p:graphicFrame`。`a:tbl` 裡沒有 typed 模型的部分（`a:tblPr`、
+    /// `a:tcPr`，以及 `a:gridCol`／`a:tr`／`a:tc` 的 `a:extLst`）是模型上的原樣
+    /// XML，寫回各自在 schema 裡的位置（PsychQuant/pptx-swift#17）：
+    ///
+    /// - `CT_Table`：`tblPr`、`tblGrid`、`tr…`
+    /// - `CT_TableCol`（`a:gridCol`）：`extLst`
+    /// - `CT_TableRow`：`tc…`、`extLst`
+    /// - `CT_TableCell`：`txBody`、`tcPr`、`extLst`
+    ///
+    /// 沒有原樣片段、也沒有合併資訊的表格（程式建立的表格）寫出的內容與 #17 之前
+    /// 逐位元組相同：空的 `<a:tblPr/>`／`<a:tcPr/>`、不帶屬性的 `<a:tc>`。原樣片段
+    /// 的 relationship 引用已在 `validateSupportedContent`
+    /// （`Presentation.writeBlockers`）把關。
     private static func serializeGraphicFrame(_ frame: GraphicFrame, nextId: inout Int) -> String {
         guard let table = frame.table else { return "" }
         let id = frame.id > 0 ? frame.id : nextId
@@ -890,17 +905,27 @@ public struct PptxWriter {
 
         var gridXML = ""
         for col in table.columns {
-            gridXML += "          <a:gridCol w=\"\(col.width)\"/>\n"
+            if let extLstXML = col.extLstXML {
+                gridXML += "          <a:gridCol w=\"\(col.width)\">\(extLstXML)</a:gridCol>\n"
+            } else {
+                gridXML += "          <a:gridCol w=\"\(col.width)\"/>\n"
+            }
         }
 
         var rowsXML = ""
         for row in table.rows {
             rowsXML += "          <a:tr h=\"\(row.height)\">\n"
             for cell in row.cells {
-                rowsXML += "            <a:tc>\n"
+                rowsXML += "            <a:tc\(tableCellAttributes(cell))>\n"
                 rowsXML += "              \(serializeTextBody(cell.textBody, wrappingElement: "a:txBody"))\n"
-                rowsXML += "              <a:tcPr/>\n"
+                rowsXML += "              \(cell.tcPrXML ?? "<a:tcPr/>")\n"
+                if let extLstXML = cell.extLstXML {
+                    rowsXML += "              \(extLstXML)\n"
+                }
                 rowsXML += "            </a:tc>\n"
+            }
+            if let extLstXML = row.extLstXML {
+                rowsXML += "            \(extLstXML)\n"
             }
             rowsXML += "          </a:tr>\n"
         }
@@ -922,7 +947,7 @@ public struct PptxWriter {
                 <a:graphic>
                   <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">
                     <a:tbl>
-                      <a:tblPr/>
+                      \(table.tblPrXML ?? "<a:tblPr/>")
                       <a:tblGrid>
         \(gridXML)              </a:tblGrid>
         \(rowsXML)            </a:tbl>
@@ -931,6 +956,22 @@ public struct PptxWriter {
               </p:graphicFrame>
 
         """
+    }
+
+    /// The `rowSpan`／`gridSpan`／`hMerge`／`vMerge`／`id` attributes of an
+    /// `<a:tc>` opening tag (`CT_TableCell`'s attribute order), or the empty
+    /// string for an ordinary cell — each is omitted at its schema default
+    /// (1／1／false／false／absent), the same "no value, no attribute"
+    /// convention as `xfrmTransformAttributes`, so a cell that is not part of
+    /// a merge is written exactly as before (PsychQuant/pptx-swift#17).
+    private static func tableCellAttributes(_ cell: TableCell) -> String {
+        var attrs = ""
+        if cell.rowSpan > 1 { attrs += " rowSpan=\"\(cell.rowSpan)\"" }
+        if cell.gridSpan > 1 { attrs += " gridSpan=\"\(cell.gridSpan)\"" }
+        if cell.horizontalMerge { attrs += " hMerge=\"1\"" }
+        if cell.verticalMerge { attrs += " vMerge=\"1\"" }
+        if let cellId = cell.cellId { attrs += " id=\"\(escapeXML(cellId))\"" }
+        return attrs
     }
 
     /// `wrappingElement` defaults to `p:txBody` (`CT_Shape`'s own type, used
