@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### ⚠️ Source-breaking and behavior changes
+
+- `WriteBlocker.PassthroughPart` gains three cases, `tableProperties`, `tableCellProperties(row:column:)` and `tableExtensionList(row:column:)` (#17): an exhaustive `switch` over `PassthroughPart` no longer compiles until it handles them.
+- `PptxWriter.write` refuses a table whose preserved `a:tblPr`/`a:tcPr`/`a:extLst` references a relationship — in practice a picture fill (`a:blipFill r:embed`) on a cell or on the whole table (#17). Such a presentation saved before, by silently dropping the fill together with every other cell and table property; it is now a `relationshipReference` entry in `Presentation.writeBlockers` that names the table and the cell ("第 1 列第 1 欄儲存格的 tcPr"), for the same reason as a picture-filled shape (#12 review C1). Setting that cell's `tcPrXML` (or the table's `tblPrXML`) to `nil`, or to a fragment without the picture, clears it.
+
+### Added
+
+- `TableCell.gridSpan`, `rowSpan`, `horizontalMerge`, `verticalMerge` and `cellId`: the `gridSpan`/`rowSpan`/`hMerge`/`vMerge`/`id` attributes of `a:tc`, read and written (#17). A span of 1 and a `false` merge flag are the schema defaults and are not written; `TableCell.init` takes them as defaulted parameters.
+- `DrawingTable.tblPrXML` and `TableCell.tcPrXML`: the original `<a:tblPr>` (table style id or inline style, `firstRow`/`bandRow`/… flags, table-level fill and effects) and `<a:tcPr>` (margins, `anchor`/`vert`, the six border lines, fill, `cell3D`, `headers`) kept as raw, self-contained XML — the same mechanism as `Shape.styleXML` (#11) and `Shape.effectXML` (#12) — and written back at their schema position (#17). `nil` for an absent or empty element, which is written as the bare `<a:tblPr/>`/`<a:tcPr/>` the writer always produced. `TableColumn.extLstXML`, `TableRow.extLstXML` and `TableCell.extLstXML` keep the `a:extLst` of `a:gridCol`/`a:tr`/`a:tc` the same way (PowerPoint's `a16:colId`/`a16:rowId` live there). Each fragment is stored on the value it belongs to, not in a positional side list, so removing, inserting or moving rows, columns and cells can never attach it to a different cell; a newly built cell, row or column has none.
+
+### Fixed
+
+- A table read from a file and written back no longer loses its merged cells (they came back split, every `a:tc` written without attributes), its cell formatting (`a:tcPr`: borders, fill, margins, vertical anchor), its table style and `firstRow`/`bandRow` flags (`a:tblPr`), or its column and row ids (#17). `PptxWriter` wrote an empty `<a:tcPr/>` and `<a:tblPr/>` for every table before. `DrawingTable.updateCell(row:col:text:)` only replaces the cell's text, so a table edited that way keeps all of it. A table built in code without any of the new fields is written byte for byte as before.
+
+### Known limitations
+
+- **Merges are not recomputed when a table is restructured** (#17). `gridSpan`/`rowSpan`/`horizontalMerge`/`verticalMerge` travel with their `TableCell`; after rows, columns or cells are removed, inserted or moved, keeping the merge consistent (every row holding `columns.count` cells, each covered position still marked `horizontalMerge`/`verticalMerge`) is the caller's job. `PptxWriter` neither validates nor repairs it.
+- **`a:bodyPr` of a table cell's text body** (the fourth loss listed in #17) is not handled here: `PptxWriter` still writes a bare `<a:bodyPr/>` for every text body, shapes and cells alike. Writing `TextBody.bodyProperties` is #19. In a table the vertical anchor and the cell margins are `a:tcPr` attributes (`anchor`, `marL`…), which are preserved above.
+
 ## [0.6.0] - 2026-09-25
 
 ### ⚠️ Source-breaking and behavior changes
