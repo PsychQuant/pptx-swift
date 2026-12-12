@@ -41,6 +41,9 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         case shape
         case connector
         case group
+        /// 圖片（`p:pic`）：`spPr`／`p:style`／填滿模式的原樣片段，或哨兵幾何
+        /// （PsychQuant/pptx-swift#14）。
+        case picture
         /// typed 的 `GraphicFrame`（見 `Reason.graphicFrameWithoutTable`）。
         case graphicFrame
         /// 讀成 `.raw` 的內嵌物件（非表格的 graphicFrame，或包著它的
@@ -55,6 +58,7 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
             case .shape: return "形狀"
             case .connector: return "連接線"
             case .group: return "群組"
+            case .picture: return "圖片"
             case .graphicFrame: return "graphicFrame"
             case .embeddedObject(let kind): return kind.displayName
             case .unmodeled(let localName): return "未建模元素 <\(localName)>"
@@ -77,6 +81,9 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         case extensionList
         /// `p:style`。
         case style
+        /// 圖片 `p:blipFill` 的填滿模式（`<a:tile>`／`<a:stretch>`，
+        /// `Picture.fillModeXML`，PsychQuant/pptx-swift#14）。
+        case blipFillMode
         /// 整個未建模元素本身（`.raw`）。
         case wholeElement
 
@@ -90,7 +97,7 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
                         "http://purl.oclc.org/ooxml/presentationml/main"]
             case .wholeElement:
                 return nil
-            case .geometry, .fill, .outline, .effects, .scene3d, .shape3d, .extensionList:
+            case .geometry, .fill, .outline, .effects, .scene3d, .shape3d, .extensionList, .blipFillMode:
                 return ["http://schemas.openxmlformats.org/drawingml/2006/main",
                         "http://purl.oclc.org/ooxml/drawingml/main"]
             }
@@ -107,6 +114,7 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
             case .shape3d: return ["sp3d"]
             case .extensionList: return ["extLst"]
             case .style: return ["style"]
+            case .blipFillMode: return ["tile", "stretch"]
             case .wholeElement: return nil
             }
         }
@@ -122,6 +130,7 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
             case .shape3d: return "\(container) 的 sp3d"
             case .extensionList: return "\(container) 的 extLst"
             case .style: return "p:style"
+            case .blipFillMode: return "blipFill 的填滿模式"
             case .wholeElement: return "原樣 XML"
             }
         }
@@ -275,6 +284,18 @@ extension Connector {
     }
 }
 
+extension Picture {
+    /// `p:blipFill` 的填滿模式在前（文件順序），接著是與 `Shape` 相同的 `spPr`
+    /// 片段與 `p:style`（PsychQuant/pptx-swift#14）。圖片自己的 `a:blip` 不在這裡：
+    /// 它的 `r:embed`／`r:link` 由 writer 配置，不是原樣片段。
+    var passthroughFragments: [PassthroughFragment] {
+        (fillModeXML.map { [PassthroughFragment(part: .blipFillMode, xml: $0)] } ?? [])
+            + spPrPassthroughFragments(geometry: geometryDefinition, fill: fill, outline: outline,
+                                       effectXML: effectXML, scene3dXML: scene3dXML, sp3dXML: sp3dXML,
+                                       extLstXML: extLstXML, styleXML: styleXML)
+    }
+}
+
 extension GroupShape {
     var passthroughFragments: [PassthroughFragment] {
         var fragments: [PassthroughFragment] = []
@@ -352,9 +373,10 @@ enum WriteBlockerScan {
             return reason(for: fragment).map { [make(kind, raw.elementIds.first, name, $0)] } ?? []
         case .graphicFrame(let frame):
             return frame.table == nil ? [make(.graphicFrame, frame.id, frame.name, .graphicFrameWithoutTable)] : []
-        case .picture:
-            // Picture 的 a:blip 由 writer 自己配置 relationship；spPr 沒有原樣片段（#14）。
-            return []
+        case .picture(let picture):
+            // Picture 的 a:blip 由 writer 自己配置 relationship，不在掃描範圍；`spPr`、
+            // `p:style` 與填滿模式的原樣片段跟形狀一樣要掃（#14）。
+            return scan(.picture, picture.id, picture.name, picture.geometryDefinition, picture.passthroughFragments)
         }
     }
 

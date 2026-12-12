@@ -526,33 +526,50 @@ public struct PptxReader {
 
         // Crop (#2)
         picture.sourceRect = try parseSourceRect(element)
+        // Fill mode: tile, or a stretch that is not the default (#14)
+        picture.fillModeXML = parseFillMode(element)
 
-        // Position and size. `Picture` has never modeled its own spPr's
-        // fill／outline／geometry (they're discarded below) — `serializePicture`
-        // unconditionally writes `<a:prstGeom prst="rect">` regardless of what
-        // was read, a pre-existing gap larger than #12's scope (raw-preserving
-        // an unmodeled sibling only helps once the *typed* siblings round-trip
-        // too, which Picture's don't). #12 does not extend `Picture` to the six
-        // new raw-passthrough fields for the same reason #11 also scoped
-        // `Picture` out — documented as a known limitation, not fixed here.
+        // `p:spPr`（PsychQuant/pptx-swift#14）：與 `p:sp`／`p:cxnSp` 同一個 complex
+        // type（`CT_ShapeProperties`），整段交給 `parseShapeProperties`：位置與大小
+        // 之外，裁切形狀（`prstGeom`／`custGeom`）、填色、外框、效果、3-D、`extLst`、
+        // `bwMode` 都進 `Picture` 的對應欄位。以前這些讀進區域變數後就丟掉，
+        // `serializePicture` 再一律寫 `prst="rect"`。沒有幾何的 `spPr`（版面配置
+        // 佔位符裡的圖片）維持預設的 `rect`，與以前寫出的一樣。
         if let spPr = try element.nodes(forXPath: "./*[local-name()='spPr']").first as? XMLElement {
-            var fill: ShapeFill? = nil
-            var outline: ShapeOutline? = nil
-            var geometry = GeometryDefinition.preset(ShapeGeometry.rect.rawValue, adjustments: [])
-            var effectXML: String? = nil
-            var scene3dXML: String? = nil
-            var sp3dXML: String? = nil
-            var extLstXML: String? = nil
-            var blackWhiteMode: String? = nil
             parseShapeProperties(spPr, position: &picture.position, size: &picture.size,
                                rotation: &picture.rotation, flipHorizontal: &picture.flipHorizontal, flipVertical: &picture.flipVertical,
-                               fill: &fill, outline: &outline, geometry: &geometry,
-                               effectXML: &effectXML, scene3dXML: &scene3dXML,
-                               sp3dXML: &sp3dXML, extLstXML: &extLstXML,
-                               blackWhiteMode: &blackWhiteMode)
+                               fill: &picture.fill, outline: &picture.outline, geometry: &picture.geometryDefinition,
+                               effectXML: &picture.effectXML, scene3dXML: &picture.scene3dXML,
+                               sp3dXML: &picture.sp3dXML, extLstXML: &picture.extLstXML,
+                               blackWhiteMode: &picture.blackWhiteMode)
+        }
+
+        // Theme style reference (p:style — PsychQuant/pptx-swift#11 for shapes
+        // and connectors, #14 for pictures), kept verbatim; see
+        // `Shape.styleXML`'s doc comment for why.
+        if let style = try element.nodes(forXPath: "./*[local-name()='style']").first as? XMLElement {
+            picture.styleXML = selfContainedXMLString(for: style)
         }
 
         return picture
+    }
+
+    /// `p:blipFill` 的填滿模式（`EG_FillModeProperties`：`a:tile`｜`a:stretch`）的原樣
+    /// XML，預設的拉伸回傳 nil（見 `Picture.fillModeXML`）。預設的拉伸是沒有屬性、
+    /// 沒有子元素或只有一個空的 `<a:fillRect/>` 的 `<a:stretch>`：`fillRect` 省略時
+    /// 就是填滿整個框，兩種寫法等價，`PptxWriter` 一律寫成後者。沒有填滿模式
+    /// （schema 上可省略）也回傳 nil。
+    private static func parseFillMode(_ pic: XMLElement) -> String? {
+        guard let blipFill = elementChildren(of: pic).first(where: { $0.localName == "blipFill" }),
+              let mode = elementChildren(of: blipFill).first(where: { $0.localName == "tile" || $0.localName == "stretch" })
+        else { return nil }
+        if mode.localName == "stretch", (mode.attributes ?? []).isEmpty {
+            let children = elementChildren(of: mode)
+            let isDefaultFillRect = children.count == 1 && children[0].localName == "fillRect"
+                && (children[0].attributes ?? []).isEmpty && elementChildren(of: children[0]).isEmpty
+            if children.isEmpty || isDefaultFillRect { return nil }
+        }
+        return selfContainedXMLString(for: mode)
     }
 
     /// `<a:srcRect>` of a picture's `blipFill`, or nil when there is none.

@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### ⚠️ Source-breaking and behavior changes
+
+- `WriteBlocker.Element` gains `.picture` and `WriteBlocker.PassthroughPart` gains `.blipFillMode` (#14): an exhaustive `switch` over either no longer compiles until it handles the new case.
+- A picture read from a file is now written with its own `spPr` content, `p:style` and fill mode instead of a bare rectangle (see *Fixed*), so the output for such a picture differs from before. A picture built in code, and a plain picture read from a file (`rect`, default stretch, nothing else in `spPr`), are written byte for byte as before.
+- A picture can now block saving. Its raw fragments are listed by `Presentation.writeBlockers` like a shape's, so a picture whose own `spPr`／`p:style` content references a relationship — in practice a picture fill (`<a:blipFill r:embed>`) inside the picture's `spPr`, or an image inside its effects or `extLst` — makes `PptxWriter.write` refuse where it used to save by silently dropping that content. Replacing the content (for example `picture.fill = .noFill`) clears the blocker. The picture's own image (`p:blipFill/a:blip`) is unaffected: the writer allocates that relationship itself.
+
+### Added
+
+- `Picture` models its own `p:spPr` the way `Shape` does (#14): `geometryDefinition: GeometryDefinition` with the typed view `geometry` and the read-only `adjustments` (the crop shape — `ellipse` for a round avatar, `roundRect` plus its `a:avLst` guides, any other `prst` kept as its string, or a `<a:custGeom>` kept as self-contained XML), `fill: ShapeFill?` (the frame's fill behind the image), `outline: ShapeOutline?` (`<a:ln>`, original XML kept and merged on a typed edit exactly as for shapes), `effectXML` (`<a:effectLst>`/`<a:effectDag>`), `scene3dXML`, `sp3dXML`, `extLstXML` and `blackWhiteMode` (`bwMode`). `Picture.styleXML` keeps `p:style` verbatim (the #11 mechanism). `init` takes them all as trailing parameters with defaults (`geometry: .rect`, everything else `nil`), so existing calls compile unchanged.
+- `Picture.fillModeXML`: the fill mode of `p:blipFill` (`EG_FillModeProperties`) as self-contained XML when it is not the default stretch — a `<a:tile>`, or a `<a:stretch>` whose `fillRect` has insets. `nil` (the default, and what both `<a:stretch/>` and `<a:stretch><a:fillRect/></a:stretch>` read as) writes `<a:stretch><a:fillRect/></a:stretch>`; set it to `nil` to turn a tiled picture back into a stretched one.
+- `WriteBlocker.Element.picture` ("圖片") and `WriteBlocker.PassthroughPart.blipFillMode` ("blipFill 的填滿模式"; the fragment must be a single DrawingML `<a:tile>` or `<a:stretch>`). Every raw field of a `Picture` is scanned by `Presentation.writeBlockers`, and a sentinel preset geometry (`.unknown`/`.custom`) on a picture is an `invalidPresetGeometry` blocker as it is on a shape.
+
+### Fixed
+
+- A picture no longer loses its crop shape, frame fill, outline, effects, 3-D properties, `spPr` extension list, `bwMode`, `p:style` or tile fill mode on a round trip (#14). `PptxReader` parsed a picture's `spPr` and threw everything but the transform away, and `PptxWriter` always wrote `<a:prstGeom prst="rect">` and `<a:stretch><a:fillRect/></a:stretch>`: a round avatar came back square, a screenshot lost its border and shadow, a tiled picture came back stretched. `spPr` children are written back in `CT_ShapeProperties` order and `p:style` after `spPr`, per `CT_Picture`.
+
+### Known limitations
+
+- **Pictures, what #14 does not cover.** Still lost on a round trip: the attributes of `p:blipFill` (`dpi`, `rotWithShape`); everything inside `a:blip` other than `r:embed`/`r:link` (`cstate`, image effects such as `a:lum`/`a:alphaModFix`/`a:duotone`, and its `a:extLst` — `a14:useLocalDpi`, an SVG `asvg:svgBlip`); the picture's non-visual properties beyond `id` and `name` (`descr` is read but never written; `a:picLocks`, hyperlinks, a `p:ph` placeholder reference); the picture's own `p:extLst`. A `p:blipFill` with no fill mode at all is written with the default stretch, and a `spPr` with no geometry (a picture in a layout placeholder) is written as `rect`, both as before. A `p:blipFill` wrapped in `mc:AlternateContent` inside `p:pic` is not looked into for its fill mode. The effects, 3-D and tile content have no typed model; they are opaque XML strings. As for shapes, a `p:style` reference resolves against the theme `PptxWriter` writes, not the source's (see *Theme formatting* under 0.6.0).
+
 ## [0.6.0] - 2026-09-25
 
 ### ⚠️ Source-breaking and behavior changes
