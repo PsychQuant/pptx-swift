@@ -5,7 +5,8 @@ let package = Package(
     name: "PPTXSwift",
     platforms: [.macOS(.v14)],
     products: [
-        .library(name: "PPTXSwift", targets: ["PPTXSwift"])
+        .library(name: "PPTXSwift", targets: ["PPTXSwift"]),
+        .library(name: "PPTXScript", targets: ["PPTXScript"])
     ],
     dependencies: [
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.0"),
@@ -19,6 +20,8 @@ let package = Package(
                 .product(name: "OOXMLSwift", package: "ooxml-swift")
             ]
         ),
+        .target(name: "PPTXScript", dependencies: ["ZIPFoundation"]),
+        .testTarget(name: "PPTXScriptTests", dependencies: ["PPTXScript", "ZIPFoundation"]),
         .testTarget(
             name: "PPTXSwiftTests",
             dependencies: [
