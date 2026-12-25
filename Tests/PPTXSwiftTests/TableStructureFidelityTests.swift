@@ -310,7 +310,7 @@ struct TableStructureFidelityTests {
     @Test func `A merged table built in code writes its spans and properties and reads them back`() throws {
         let fill = "<a:tcPr anchor=\"ctr\"><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:tcPr>"
         let style = "<a:tblPr firstRow=\"1\"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>"
-        var zero = TableCell(text: "zero")
+        var zero = PPTXSwift.TableCell(text: "zero")  // OOXMLSwift 也有 TableCell
         zero.gridSpan = 0     // 小於 1 的值沒有意義，不寫出
         zero.rowSpan = -3
         let table = DrawingTable(
