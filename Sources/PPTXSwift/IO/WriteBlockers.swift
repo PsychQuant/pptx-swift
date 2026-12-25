@@ -478,7 +478,7 @@ enum WriteBlockerScan {
     }
 
     /// 核對一段原樣片段寫出後是否合法，回傳其中每一個 relationships 命名空間屬性
-    /// 的名稱（依文件順序）。片段放在與寫出的投影片根節點相同的命名空間環境裡解析
+    /// 的名稱（元素依文件順序，同一個元素的屬性依名稱）。片段放在與寫出的投影片根節點相同的命名空間環境裡解析
     /// （`a`／`r`／`p` 已綁定）——`PptxReader` 讀到的片段都是 self-contained，
     /// 但呼叫端手動指定的片段可以依賴投影片根節點的宣告，寫出後同樣合法；未綁定
     /// 的其他前綴則視為無法解析。
@@ -518,9 +518,14 @@ enum WriteBlockerScan {
             }
             // 同一個屬性名稱只列一次（R3 M-1'：一個表格的 16 個 r:embed 不必逐一列出）。
             var seen = Set<String>()
-            return try document.nodes(forXPath: "//@*")
-                .filter { relationshipNamespaces.contains($0.uri ?? "") }
-                .map { $0.name ?? $0.localName ?? "?" }
+            // 同一個元素的屬性沒有固定順序，各次解析可能不同；排序讓訊息每次都一樣。
+            return try document.nodes(forXPath: "//*[@*]")
+                .flatMap { element in
+                    try element.nodes(forXPath: "@*")
+                        .filter { relationshipNamespaces.contains($0.uri ?? "") }
+                        .map { $0.name ?? $0.localName ?? "?" }
+                        .sorted()
+                }
                 .filter { seen.insert($0).inserted }
         }
     }
