@@ -9,6 +9,11 @@ public struct Presentation {
     public var properties: PresentationProperties
     public var images: [MediaFile]
     public var slideSize: SlideSize
+    /// 原樣保留的 part：投影片的原樣片段透過 relationship 引用、pptx-swift 不解讀
+    /// 的內容（圖表、SmartArt 的各個 part、內嵌活頁簿……），以及它們再引用的 part
+    /// （PsychQuant/pptx-swift#16）。由 `Slide.preservedRelationships` 與各 part 自己
+    /// 的 `relationships` 以名稱引用；`PptxWriter` 只寫出仍被引用的那些。
+    public var preservedParts: [PreservedPart]
 
     public init() {
         self.slides = []
@@ -18,6 +23,7 @@ public struct Presentation {
         self.properties = PresentationProperties()
         self.images = []
         self.slideSize = SlideSize()
+        self.preservedParts = []
     }
 
     // MARK: - Text Operations
@@ -82,11 +88,17 @@ public struct Presentation {
         return images.first { $0.fileName == name }
     }
 
-    /// `images` that a picture on a slide shows, group members included, in
-    /// the order of `images`. `PptxWriter` writes only these: the rest belong
-    /// to deleted slides or pictures, or to the source's own master and
-    /// layouts, which it does not write.
+    /// `images` that a picture on a slide shows, group members included, or
+    /// that a preserved relationship still in use points at (#16), in the
+    /// order of `images`. `PptxWriter` writes only these: the rest belong to
+    /// deleted slides or pictures, or to the source's own master and layouts,
+    /// which it does not write.
     var imagesInUse: [MediaFile] {
+        imagesInUse(preserved: PreservedContentPlan(self))
+    }
+
+    /// `imagesInUse` with the preserved content already worked out.
+    func imagesInUse(preserved: PreservedContentPlan) -> [MediaFile] {
         func names(in elements: [SlideElement]) -> [String] {
             elements.flatMap { element -> [String] in
                 switch element {
@@ -96,7 +108,7 @@ public struct Presentation {
                 }
             }
         }
-        let used = Set(slides.flatMap { names(in: $0.elements) })
+        let used = Set(slides.flatMap { names(in: $0.elements) }).union(preserved.mediaFileNames)
         return images.filter { used.contains($0.fileName) }
     }
 

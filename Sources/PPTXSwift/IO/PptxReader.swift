@@ -101,6 +101,10 @@ public struct PptxReader {
         // 4. 解析每張投影片（依 p:sldIdLst 的順序，不是檔名的順序）
         let slideRels = try slidesInPresentationOrder(presRels, presentationXML: presXML)
 
+        // 來源套件為各 part 宣告的 content type（圖片與原樣保留的 part 都要）
+        let contentTypes = try parseContentTypes(in: tempDir)
+        var preservedParts = PreservedPartStore()
+
         var placeholderCache: [String: PlaceholderTransforms] = [:]
         for slideRel in slideRels {
             guard let slidePartPath = partPath(slideRel) else { continue }
@@ -124,6 +128,11 @@ public struct PptxReader {
                     forSlideAt: slidePartPath, relationships: slideRelationships, packageRoot: tempDir,
                     cache: &placeholderCache))
 
+            // 原樣片段引用的 relationship 與它們指到的 part（#16）
+            slide.preservedRelationships = preservedRelationships(
+                ofSlide: slideXML, at: slidePartPath, relationships: slideRelationships,
+                packageRoot: tempDir, contentTypes: contentTypes, into: &preservedParts)
+
             // 解析 notes
             if let notesRel = slideRelationships.first(where: { $0.isNotesSlide }),
                let notesPath = existingPartPath(target: notesRel.target, relativeTo: slidePartPath, packageRoot: tempDir) {
@@ -138,8 +147,10 @@ public struct PptxReader {
             presentation.slides.append(slide)
         }
 
+        presentation.preservedParts = preservedParts.parts
+
         // 5. 提取圖片資源（連同來源套件為各 part 宣告的 content type）
-        presentation.images = try extractImages(from: tempDir, contentTypes: try parseContentTypes(in: tempDir))
+        presentation.images = try extractImages(from: tempDir, contentTypes: contentTypes)
 
         // 6. 解析 slide masters
         let masterRels = presRels.filter { $0.isSlideMaster }
@@ -366,6 +377,156 @@ public struct PptxReader {
         [false, true].lazy
             .compactMap { resolvePartPath(target: target, relativeTo: sourcePartPath, decoding: $0) }
             .first { FileManager.default.fileExists(atPath: packageRoot.appendingPathComponent($0).path) }
+    }
+
+    // MARK: - Preserved relationships (PsychQuant/pptx-swift#16)
+
+    /// 讀檔過程中累積的 `Presentation.preservedParts`：同一個 part 只讀一次。
+    struct PreservedPartStore {
+        private var loaded: [PreservedPart] = []
+        private var indexByName: [String: Int] = [:]
+        /// 讀到一半發現帶不走的 part（自己的 rels 讀不了）：不放進結果。
+        private var discarded = Set<String>()
+
+        /// 讀進來的 part，依第一次被引用到的順序。
+        var parts: [PreservedPart] { loaded.filter { !discarded.contains($0.name) } }
+
+        /// 這個名稱是否已經處理過（不論結果）。
+        func contains(_ name: String) -> Bool { indexByName[name] != nil }
+        func part(named name: String) -> PreservedPart? {
+            discarded.contains(name) ? nil : indexByName[name].map { loaded[$0] }
+        }
+
+        /// 先佔位、之後再補 relationship：part 之間互相引用時不會無窮遞迴。
+        mutating func add(_ part: PreservedPart) {
+            indexByName[part.name] = loaded.count
+            loaded.append(part)
+        }
+
+        mutating func setRelationships(_ relationships: [PreservedRelationship], ofPartNamed name: String) {
+            guard let index = indexByName[name] else { return }
+            loaded[index].relationships = relationships
+        }
+
+        mutating func discard(_ name: String) {
+            discarded.insert(name)
+        }
+    }
+
+    /// 投影片的原樣片段引用的 relationship（`Slide.preservedRelationships`），並把
+    /// 它們指到的 part 讀進 `store`。
+    ///
+    /// 1. 收集投影片 XML 裡每一個 relationships 命名空間屬性的值，typed 圖片自己的
+    ///    `a:blip` 除外（那個 relationship 由 writer 配置）。用的是與 writer 相同的
+    ///    結構判斷（`PptxWriter.isWriterOwnedPictureBlip`），不是「reader 把哪些
+    ///    元素讀成原樣片段」：多記的項目不會被寫出（writer 只寫還被片段引用的），
+    ///    少記的才會讓檔案存不了。
+    /// 2. 投影片的 rels 裡 Id 在其中的，各記一筆。指向 pptx-swift 會重新產生的
+    ///    part，或找不到目標的不記——那樣的引用存檔時照舊被拒絕。
+    /// 3. 指到 SmartArt 的資料 part 時，資料 part 以 `dataModelExt relId` 指名的
+    ///    drawing relationship 也記下來。
+    private static func preservedRelationships(
+        ofSlide xml: XMLDocument, at slidePartPath: String, relationships: [Rel],
+        packageRoot: URL, contentTypes: ContentTypes, into store: inout PreservedPartStore
+    ) -> [PreservedRelationship] {
+        var referenced = Set<String>()
+        for node in (try? xml.nodes(forXPath: "//*[@*]")) ?? [] {
+            guard let element = node as? XMLElement, !PptxWriter.isWriterOwnedPictureBlip(element) else { continue }
+            for attribute in element.attributes ?? []
+            where WriteBlockerScan.relationshipNamespaces.contains(attribute.uri ?? "") {
+                if let value = attribute.stringValue, !value.isEmpty { referenced.insert(value) }
+            }
+        }
+        guard !referenced.isEmpty else { return [] }
+
+        func record(_ rel: Rel) -> PreservedRelationship? {
+            guard !rel.id.isEmpty,
+                  let target = preservedTarget(of: rel, sourcePartPath: slidePartPath, packageRoot: packageRoot,
+                                               contentTypes: contentTypes, keepsUnloadable: false, into: &store)
+            else { return nil }
+            return PreservedRelationship(id: rel.id, type: rel.typeURI, target: target)
+        }
+
+        var preserved = relationships.filter { referenced.contains($0.id) }.compactMap(record)
+        for entry in preserved where PreservedDiagram.isDataRelationship(type: entry.type) {
+            guard case .part(let name) = entry.target, let data = store.part(named: name)?.data,
+                  let drawingId = PreservedDiagram.drawingRelationshipId(inDataPart: data),
+                  referenced.insert(drawingId).inserted else { continue }
+            preserved += relationships.filter { $0.id == drawingId }.compactMap(record)
+        }
+        return preserved
+    }
+
+    /// 一個 relationship 的目標在模型裡的寫法，必要時把目標 part 讀進 `store`：
+    ///
+    /// - 外部 → `.external`；
+    /// - 直接位於 `ppt/media/` 的一般檔案 → `.media`（任何 relationship 類型，不限
+    ///   image；內容在 `Presentation.images`）；
+    /// - 套件裡其他的一般檔案，而且不是 pptx-swift 會重新產生的 part → `.part`，
+    ///   連同它自己的 relationship 一路讀進來；
+    /// - 其餘（找不到目標、不是一般檔案、名稱不能安全寫出、pptx-swift 會重新產生
+    ///   的 part）：`keepsUnloadable` 為 `false` 時回傳 `nil`（投影片的 relationship：
+    ///   不記錄）；為 `true` 時回傳不讀內容的 `.part`（保留的 part 自己的
+    ///   relationship：留著讓存檔被拒絕，而不是默默少一筆）。
+    private static func preservedTarget(
+        of rel: Rel, sourcePartPath: String, packageRoot: URL, contentTypes: ContentTypes,
+        keepsUnloadable: Bool, into store: inout PreservedPartStore
+    ) -> PreservedRelationship.Target? {
+        if rel.isExternal { return .external(rel.target) }
+        guard let path = existingPartPath(target: rel.target, relativeTo: sourcePartPath, packageRoot: packageRoot) else {
+            guard keepsUnloadable else { return nil }
+            return .part(name: resolvePartPath(target: rel.target, relativeTo: sourcePartPath) ?? rel.target)
+        }
+        let unloadable: PreservedRelationship.Target? = keepsUnloadable ? .part(name: path) : nil
+
+        let segments = path.split(separator: "/")
+        if segments.count == 3, segments[0] == "ppt", segments[1] == "media" {
+            guard let realMedia = realMediaDirectory(packageRoot: packageRoot),
+                  isRegularMediaFile(atPath: packageRoot.appendingPathComponent(path).path,
+                                     realMediaDirectory: realMedia) else { return unloadable }
+            return .media(fileName: String(segments[2]))
+        }
+
+        guard PreservedPartName.problem(path) == nil else { return unloadable }
+        if store.contains(path) { return store.part(named: path) == nil ? unloadable : .part(name: path) }
+        guard isRegularPackageFile(path, packageRoot: packageRoot),
+              let data = try? Data(contentsOf: packageRoot.appendingPathComponent(path)) else { return unloadable }
+
+        let declaredType = contentTypes.contentType(ofPart: "/" + path)
+            ?? contentTypes.contentType(ofPart: "/" + (path.removingPercentEncoding ?? path))
+        store.add(PreservedPart(name: path, data: data, contentType: declaredType))
+
+        // part 自己的 rels。有這個檔案卻讀不了（不是一般檔案、不是合法的 XML）時，
+        // 不能把 part 當成「沒有 relationship」寫回去——它內容裡的引用會全部懸空。
+        // 這個 part 不保留，引用它的地方存檔時會被拒絕。
+        let relsPath = relationshipsPath(ofPart: path)
+        let relsFile = packageRoot.appendingPathComponent(relsPath)
+        var rels: [Rel] = []
+        if fileType(atPath: relsFile.path) != nil {
+            guard isRegularPackageFile(relsPath, packageRoot: packageRoot),
+                  let parsed = try? parseRelationships(from: relsFile) else {
+                store.discard(path)
+                return unloadable
+            }
+            rels = parsed
+        }
+        let own = rels.compactMap { rel -> PreservedRelationship? in
+            preservedTarget(of: rel, sourcePartPath: path, packageRoot: packageRoot, contentTypes: contentTypes,
+                            keepsUnloadable: true, into: &store)
+                .map { PreservedRelationship(id: rel.id, type: rel.typeURI, target: $0) }
+        }
+        store.setRelationships(own, ofPartNamed: path)
+        return .part(name: path)
+    }
+
+    /// `partPath` 是不是套件裡的一般檔案：以 `lstat` 判斷（符號連結、FIFO、資料夾
+    /// 都不算，也不會被開啟），而且真實路徑在套件根目錄之內。與 media 的檢查
+    /// （`isRegularMediaFile`）同一個原則。
+    private static func isRegularPackageFile(_ partPath: String, packageRoot: URL) -> Bool {
+        let path = packageRoot.appendingPathComponent(partPath).path
+        guard fileType(atPath: path) == S_IFREG, let real = realPath(path),
+              let realRoot = realPath(packageRoot.path) else { return false }
+        return real.hasPrefix(realRoot + "/")
     }
 
     // MARK: - Theme
@@ -718,8 +879,9 @@ public struct PptxReader {
     /// 原樣保存（PsychQuant/pptx-swift#15）。以前它們被讀成 `table == nil` 的
     /// typed 值，寫出時 `serializeGraphicFrame` 直接略過——圖表在存檔後靜默消失。
     /// 這些 graphicFrame 都靠 relationship 指向另一個 part（`c:chart r:id`、
-    /// `dgm:relIds r:dm…`、`p:oleObj r:id`），改走 `.raw` 後會撞上既有的拒絕
-    /// 存檔防護，而不是被默默刪除。
+    /// `dgm:relIds r:dm…`、`p:oleObj r:id`）；改走 `.raw` 之後，那些 relationship
+    /// 與 part 隨元素一起保留、存檔時原樣寫回（#16），帶不走的才拒絕存檔，
+    /// 不會被默默刪除。
     private static func parseGraphicFrameElement(_ element: XMLElement) throws -> SlideElement {
         let tables = try element.nodes(
             forXPath: "./*[local-name()='graphic']/*[local-name()='graphicData']/*[local-name()='tbl']")
@@ -1157,7 +1319,8 @@ public struct PptxReader {
     /// (`mc:AlternateContent`, `p:contentPart`, or anything future): captures
     /// its exact original XML self-contained (see `RawSlideElement.xml`), every
     /// `cNvPr/@id` in its subtree, and whether it references any relationship
-    /// (PsychQuant/pptx-swift#9).
+    /// (PsychQuant/pptx-swift#9). The relationships themselves are recorded
+    /// per slide, see `preservedRelationships(ofSlide:…)` (#16).
     private static func parseRawSlideElement(_ element: XMLElement) throws -> RawSlideElement {
         let localName = element.localName ?? element.name ?? "unknown"
 

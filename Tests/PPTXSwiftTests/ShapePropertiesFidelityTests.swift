@@ -6,8 +6,9 @@ import OOXMLSwift
 /// #11／#12 對抗式審查（VERDICT: FAIL）指出的 spPr 保真問題的回歸測試，素材是
 /// 審查者的探測簡報（`SpPrProbePackage`）：
 ///
-/// - C1：原樣片段（圖片填色等）引用 relationship 時必須拒絕存檔，且在呼叫端用
-///   typed setter 換掉那段內容後要能存檔。
+/// - C1：原樣片段（圖片填色等）引用的 relationship 不能在寫出後指到別的圖或懸空
+///   ——#12 當時的做法是拒絕存檔，PsychQuant/pptx-swift#16 之後改為帶著原本的
+///   relationship 一起寫出；呼叫端用 typed setter 換掉那段內容後照樣能存檔。
 /// - H1：`spPr` 裡覆寫 `p:style` 的明確值（`<a:ln>`、非 srgb／scheme 的顏色、
 ///   色彩變換）必須保留。
 /// - H2：typed setter 必須勝過讀進來的原樣內容，不能靜默變成 no-op。
@@ -20,20 +21,45 @@ struct ShapePropertiesFidelityTests {
 
     // MARK: - C1：原樣片段的 relationship 引用
 
+    /// 審查實測到的兩種壞結果是「形狀顯示成投影片上的另一張圖」（`rId2` 被 writer
+    /// 配給圖片）與「懸空的 rId」。#12 以拒絕存檔避開；#16 之後形狀的 `rId2` 連同
+    /// 它指到的圖一起保留，writer 配給圖片的 Id 避開它。這裡直接看寫出的套件：
+    /// 形狀的填色仍是來源的 image2，投影片上的圖片仍是 image1。
     @Test(arguments: [true, false])
-    func `A blipFill shape refuses to save instead of pointing at the wrong image or a dangling rId`(withPictures: Bool) throws {
-        let pres = try SpPrProbePackage.read(withPictures: withPictures)
-        let url = TemporaryPPTX.url("c1-refuse")
-        defer { try? FileManager.default.removeItem(at: url) }
+    func `A blipFill shape is saved with its own image instead of the wrong one or a dangling rId`(withPictures: Bool) throws {
+        let sourceURL = try SpPrProbePackage.build(withPictures: withPictures)
+        defer { try? FileManager.default.removeItem(at: sourceURL) }
+        let source = try PackageInspector(sourceURL)
+        defer { source.cleanup() }
+        let fillImage = try Data(contentsOf: source.root.appendingPathComponent("ppt/media/image2.png"))
+        let pictureImage = try Data(contentsOf: source.root.appendingPathComponent("ppt/media/image1.png"))
+        try #require(fillImage != pictureImage, "fixture assumption: the two images differ")
 
-        let error = #expect(throws: PPTXError.self) { try PptxWriter.write(pres, to: url) }
-        guard case .writeError(let message)? = error else {
-            Issue.record("expected .writeError, got \(String(describing: error))")
-            return
+        let pres = try PptxReader.read(from: sourceURL)
+        #expect(pres.writeBlockers == [])
+        try TemporaryPPTX.written(pres, "c1-carried") { url in
+            let package = try PackageInspector(url)
+            defer { package.cleanup() }
+            #expect(try RelationshipProbePackage.integrityViolations(package) == [])
+            let slide = try package.xml("ppt/slides/slide1.xml")
+            try withExtendedLifetime(slide) {
+                func embeds(_ xpath: String) throws -> [String?] {
+                    try slide.nodes(forXPath: xpath).map {
+                        ($0 as? XMLElement)?.attribute(forLocalName: "embed", uri: Self.nsR)?.stringValue
+                    }
+                }
+                let fillIds = try embeds("//*[local-name()='sp']/*[local-name()='spPr']/*[local-name()='blipFill']/*[local-name()='blip']")
+                #expect(fillIds == ["rId2"], "the fill fragment is written as it was read")
+                #expect(try RelationshipProbePackage.imageData(for: "rId2", in: package) == fillImage,
+                        "the shape's fill must still be its own image")
+                let pictureIds = try embeds("//*[local-name()='pic']/*[local-name()='blipFill']/*[local-name()='blip']")
+                #expect(pictureIds.isEmpty == !withPictures, "cropped.pptx has pictures on slide 1; the probe keeps or removes them all")
+                for id in pictureIds {
+                    #expect(id != "rId2", "a picture must not take the Id the shape's fill uses")
+                    #expect(try RelationshipProbePackage.imageData(for: id, in: package) == pictureImage)
+                }
+            }
         }
-        #expect(message.contains("BlipFillShape"), "the message must name the offending shape: \(message)")
-        #expect(message.contains("id=20"), "the message must name the offending shape id: \(message)")
-        #expect(!FileManager.default.fileExists(atPath: url.path), "nothing may be written")
     }
 
     @Test(arguments: [true, false])

@@ -80,8 +80,10 @@ public struct DrawingTable {
     /// `nil` 表示來源沒有 `a:tblPr`、或它是沒有屬性也沒有子元素的空標籤——兩者
     /// 意義相同，寫出時都是 `<a:tblPr/>`（與 #17 之前相同）。
     ///
-    /// 片段若引用 relationship（表格層級的圖片填色 `a:blipFill r:embed`），
-    /// `PptxWriter` 會拒絕存檔，見 `Presentation.writeBlockers`。
+    /// 片段若引用 relationship（表格層級的圖片填色 `a:blipFill r:embed`），那個
+    /// relationship 要在這張投影片的 `Slide.preservedRelationships` 裡才帶得走
+    /// （`PptxReader` 讀檔時會記錄，PsychQuant/pptx-swift#16）；帶不走時
+    /// `PptxWriter` 拒絕存檔，見 `Presentation.writeBlockers`。
     public var tblPrXML: String?
 
     public init(columns: [TableColumn] = [], rows: [TableRow] = [], tblPrXML: String? = nil) {
@@ -175,8 +177,10 @@ public struct TableCell {
     /// `a:tcPr`、或它是沒有屬性也沒有子元素的空標籤——兩者意義相同，寫出時都是
     /// `<a:tcPr/>`（與 #17 之前相同）。
     ///
-    /// 片段若引用 relationship（儲存格的圖片填色 `a:blipFill r:embed`），
-    /// `PptxWriter` 會拒絕存檔，見 `Presentation.writeBlockers`；把它設成 `nil`
+    /// 片段若引用 relationship（儲存格的圖片填色 `a:blipFill r:embed`），那個
+    /// relationship 要在這張投影片的 `Slide.preservedRelationships` 裡才帶得走
+    /// （`PptxReader` 讀檔時會記錄，PsychQuant/pptx-swift#16）。帶不走時
+    /// `PptxWriter` 拒絕存檔，見 `Presentation.writeBlockers`；把它設成 `nil`
     /// 或換成不含圖片的 `a:tcPr` 就能存檔。
     public var tcPrXML: String?
     /// `a:tc` 的 `<a:extLst>` 原樣 XML（self-contained），`nil` 表示沒有。

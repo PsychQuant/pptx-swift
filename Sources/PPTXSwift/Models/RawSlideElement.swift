@@ -39,17 +39,24 @@ public struct RawSlideElement: Equatable {
     public var elementIds: [Int]
     /// Whether any attribute anywhere inside this element's subtree belongs
     /// to the relationships namespace (`r:id`, `r:embed`, `r:link`, …) —
-    /// most commonly `p:contentPart`'s `r:id` (it names nothing else) or an
-    /// image inside an `mc:AlternateContent` branch. `PptxWriter` refuses to
-    /// write a slide containing such an element rather than risk a dangling
-    /// reference or an id collision with a relationship it allocates fresh
-    /// for pictures on the same slide — see the decision note on
-    /// `PptxWriter.validateSupportedContent`. `PptxReader` always computes
-    /// this correctly from `xml`'s actual content; a `RawSlideElement` built
-    /// by hand (not via `PptxReader`) is trusted as-is — `PptxWriter` checks
-    /// this flag, not `xml` itself, so a hand-built value that understates it
-    /// (`false` while `xml` really does reference a relationship) can still
-    /// produce an unsafe file.
+    /// most commonly `p:contentPart`'s `r:id` (it names nothing else), an
+    /// image inside an `mc:AlternateContent` branch, or a chart or SmartArt
+    /// `p:graphicFrame`. `PptxReader` computes it from `xml`'s content.
+    ///
+    /// Such an element can be written when every relationship it refers to
+    /// is in its slide's `Slide.preservedRelationships` (with the parts and
+    /// media those point at in the presentation): `PptxWriter` writes them
+    /// under their original Ids and keeps the Ids it allocates itself away
+    /// from them (PsychQuant/pptx-swift#16). A reference that cannot be
+    /// carried is a `Presentation.writeBlockers` entry and the save is
+    /// refused — see `WriteBlocker.Reason.relationshipReference` and the
+    /// note on `PptxWriter.validateSupportedContent`.
+    ///
+    /// What decides is `xml` itself, not this flag: a hand-built value that
+    /// says `false` while `xml` does reference a relationship is checked all
+    /// the same. One that says `true` while `xml` shows no such attribute
+    /// (or does not parse) is refused, since there is no telling which
+    /// relationship it means.
     public var referencesRelationship: Bool
 
     public init(localName: String, xml: String, elementIds: [Int] = [], referencesRelationship: Bool = false) {

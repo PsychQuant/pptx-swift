@@ -276,21 +276,30 @@ struct PictureShapePropertiesModelTests {
     }
 
     /// 來源檔裡真的會出現的情況：圖片的 `spPr` 自己帶圖片填色（`a:blipFill r:embed`）。
-    /// 修正前這段在讀取時就丟掉了；現在原樣保留，所以也要跟形狀的圖片填色一樣拒絕
-    /// 存檔。來源檔的 `rId2` 正好是 writer 會重新配給這張圖片自己的 Id，原樣寫出的
-    /// 話 `integrityViolations()` 的「rId 有沒有定義」也看不出問題。換成 typed 填色
-    /// 之後就能存檔，圖片自己的 `a:blip r:embed` 不受影響。
-    @Test func `A picture read with a picture fill in its spPr refuses to save until the fill is replaced`() throws {
+    /// #14 起這段原樣保留；當時引用 relationship 的片段一律拒絕存檔，
+    /// PsychQuant/pptx-swift#16 之後填色的 `rId2` 連同它指到的圖一起保留。來源檔的
+    /// `rId2` 正好是 writer 以前會配給這張圖片自己的 Id：現在填色留著 `rId2`，圖片
+    /// 自己的 `a:blip` 改用別的 Id，兩者都指到原本那張圖。換成 typed 填色之後，圖片
+    /// 自己的 `a:blip r:embed` 回到 `rId2`。
+    @Test func `A picture read with a picture fill in its spPr keeps the fill's image, and the fill can be replaced`() throws {
         let spPrFill = "<a:blipFill><a:blip r:embed=\"rId2\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"
         var (pres, picture) = try readPicture(Probe.pictureXML(spPrInner: Probe.rectGeometry + spPrFill))
-        #expect(pres.writeBlockers == [
-            WriteBlocker(slideIndex: 0, element: .picture, elementId: 5, elementName: "Probe",
-                         reason: .relationshipReference(part: .fill, attributes: ["r:embed"])),
-        ])
-        let url = TemporaryPPTX.url("pic-sppr-blipfill")
-        defer { try? FileManager.default.removeItem(at: url) }
-        #expect(throws: PPTXError.self) { try PptxWriter.write(pres, to: url) }
-        #expect(!FileManager.default.fileExists(atPath: url.path), "nothing may be written")
+        #expect(pres.writeBlockers == [])
+        let image = try #require(pres.images.first { $0.fileName == Probe.mediaFileName }?.data)
+        try TemporaryPPTX.written(pres, "pic-sppr-blipfill") { url in
+            let package = try PackageInspector(url)
+            defer { package.cleanup() }
+            #expect(try RelationshipProbePackage.integrityViolations(package) == [])
+            let pic = try #require(try Probe.writtenPicture(in: package))
+            let fillId = pic.probeChild("spPr")?.probeChild("blipFill")?.probeChild("blip")?
+                .attribute(forLocalName: "embed", uri: Probe.nsR)?.stringValue
+            let ownId = pic.probeChild("blipFill")?.probeChild("blip")?
+                .attribute(forLocalName: "embed", uri: Probe.nsR)?.stringValue
+            #expect(fillId == "rId2", "the fill fragment is written as it was read")
+            #expect(ownId != nil && ownId != fillId, "the picture's own blip takes an Id the fill does not use")
+            #expect(try RelationshipProbePackage.imageData(for: fillId, in: package) == image)
+            #expect(try RelationshipProbePackage.imageData(for: ownId, in: package) == image)
+        }
 
         picture.fill = .noFill
         pres.slides[0].elements[0] = .picture(picture)

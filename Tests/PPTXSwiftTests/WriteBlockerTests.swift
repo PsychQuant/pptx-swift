@@ -10,8 +10,16 @@ struct WriteBlockerTests {
     static let nsA = "http://schemas.openxmlformats.org/drawingml/2006/main"
     static let nsR = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
-    @Test func `The probe lists exactly the picture-filled shape as a blocker`() throws {
-        let pres = try SpPrProbePackage.read(withPictures: true)
+    /// 探測簡報的圖片填色形狀引用的 `rId2` 讀檔時記在
+    /// `Slide.preservedRelationships`，帶得走，所以不是 blocker
+    /// （PsychQuant/pptx-swift#16；以前任何引用都是）。把那一筆拿掉之後，blocker
+    /// 恰好就是那個形狀。
+    @Test func `The probe's picture-filled shape is a blocker exactly when its relationship is not carried`() throws {
+        var pres = try SpPrProbePackage.read(withPictures: true)
+        #expect(pres.writeBlockers == [])
+        #expect(pres.slides[0].preservedRelationships.map(\.id) == ["rId2"])
+
+        pres.slides[0].preservedRelationships = []
         #expect(pres.writeBlockers == [
             WriteBlocker(slideIndex: 0, element: .shape, elementId: 20, elementName: "BlipFillShape",
                          reason: .relationshipReference(part: .fill, attributes: ["r:embed"])),

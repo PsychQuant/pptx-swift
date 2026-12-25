@@ -78,8 +78,10 @@ public struct Shape {
     /// `<a:effectDag>`）；`scene3dXML`／`sp3dXML`／`extLstXML` 各自對應
     /// `<a:scene3d>`／`<a:sp3d>`／`<a:extLst>`。
     ///
-    /// 原樣片段若引用 relationship（例如 `effectLst` 的 `a:blend` 裡的圖片），
-    /// `PptxWriter` 會拒絕存檔，見 `Presentation.writeBlockers`。
+    /// 原樣片段若引用 relationship（例如 `effectLst` 的 `a:blend` 裡的圖片），那個
+    /// relationship 要在這張投影片的 `Slide.preservedRelationships` 裡才帶得走
+    /// （`PptxReader` 讀檔時會記錄，PsychQuant/pptx-swift#16）；帶不走時
+    /// `PptxWriter` 拒絕存檔，見 `Presentation.writeBlockers`。
     public var effectXML: String?
     public var scene3dXML: String?
     public var sp3dXML: String?

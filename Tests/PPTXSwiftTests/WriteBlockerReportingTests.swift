@@ -9,12 +9,14 @@ import OOXMLSwift
 struct WriteBlockerReportingTests {
     static let nsA = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
-    /// 審查者的 `probe_grouped.pptx`：圖片填色形狀 id=20 包在群組 id=90 裡。
+    /// 審查者的 `probe_grouped.pptx`：圖片填色形狀 id=20 包在群組 id=90 裡。填色引用
+    /// 的 `rId99` 在來源檔的 rels 裡沒有——引用帶得走的話就不是 blocker 了
+    /// （PsychQuant/pptx-swift#16），這裡要測的是 blocker 怎麼描述位置。
     static let groupedPictureFill = "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"90\" name=\"Group 90\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
         + "<p:grpSpPr><a:xfrm><a:off x=\"4572000\" y=\"274320\"/><a:ext cx=\"2011680\" cy=\"914400\"/><a:chOff x=\"4572000\" y=\"274320\"/><a:chExt cx=\"2011680\" cy=\"914400\"/></a:xfrm></p:grpSpPr>"
         + SpPrProbePackage.shapeXML(
             id: 20, name: "BlipFillShape",
-            spPrInner: SpPrProbePackage.rectGeometry + "<a:blipFill><a:blip r:embed=\"rId2\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>",
+            spPrInner: SpPrProbePackage.rectGeometry + "<a:blipFill><a:blip r:embed=\"rId99\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>",
             style: false)
         + "</p:grpSp>"
 
@@ -63,8 +65,11 @@ struct WriteBlockerReportingTests {
         #expect(blocker.description.contains("群組 id=90 > 群組 id=91 內的形狀 id=20「Deep」"), "\(blocker.description)")
     }
 
+    /// 填色引用的 Id 換成來源檔 rels 裡沒有的 `rId99`：帶得走的引用不是 blocker（#16）。
     @Test func `A top-level blocker is its own top-level element`() throws {
-        let pres = try SpPrProbePackage.read(withPictures: false)
+        let pres = try SpPrProbePackage.read(
+            withPictures: false,
+            extraShapeTreeXML: SpPrProbePackage.reviewProbeElements.replacingOccurrences(of: "rId2", with: "rId99"))
         let blocker = try #require(pres.writeBlockers.first)
         #expect(blocker.enclosingGroupIds.isEmpty)
         #expect(blocker.topLevelElementId == 20)

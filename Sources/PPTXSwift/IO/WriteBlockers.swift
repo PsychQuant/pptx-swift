@@ -7,6 +7,9 @@ import Foundation
 ///
 /// `Reason` 只有下列五類，封閉列舉——新增拒絕理由時要在這裡加 case，不要讓
 /// writer 在別處另外丟出使用者事先查不到的錯誤。
+///
+/// 兩個 `WriteBlocker` 相等，指的是同一個位置、同一個原因；`detail`（補充說明的
+/// 文字）不參與比較。
 public struct WriteBlocker: Equatable, CustomStringConvertible {
     public enum Reason: Equatable {
         /// 投影片含音訊、影片或換場音效：播放觸發、時間軸（`p:timing`）與換場
@@ -17,11 +20,28 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         /// 只有呼叫端自己把旗標設成 `false`（表示接受遺失播放能力）才會解除。
         case unsupportedMedia
         /// 原樣保存的 XML 裡有 relationships 命名空間的屬性（`r:embed`／`r:link`／
-        /// `r:id`……）。writer 每張投影片的 rels 都從頭配置（只替 `p:pic` 配
-        /// image relationship），原樣片段裡的舊 rId 在新 rels 裡不是懸空、就是
-        /// 指向別的 part（例如另一張圖）——PsychQuant/pptx-swift#9 對 `.raw`
-        /// 元素、#12 審查 C1 對 `spPr` 原樣片段、#17 對表格的原樣片段（`a:tblPr`／
-        /// `a:tcPr` 的圖片填色等）。`attributes` 是找到的屬性名稱。
+        /// `r:id`……），而它引用的 relationship **帶不走**。
+        ///
+        /// 原樣片段一個字都不改，所以它引用的 Id 必須原封不動地出現在寫出的 rels
+        /// 裡。`PptxReader` 把投影片的片段引用的 relationship 連同目標 part 記在
+        /// `Slide.preservedRelationships`／`Presentation.preservedParts`，writer 照
+        /// 原本的 Id 寫回，自己配的 Id 避開它們（PsychQuant/pptx-swift#16）——這樣的
+        /// 引用不是 blocker。只有下列情況才是：
+        ///
+        /// - 投影片的 `preservedRelationships` 沒有那個 Id 的項目（手動放進去的
+        ///   片段；從別張投影片搬來、沒有把項目一起帶過來的元素；來源檔裡指向
+        ///   另一張投影片、版面配置等 pptx-swift 會重新產生的 part，或根本找不到
+        ///   目標的 relationship，`PptxReader` 不記錄這些），或同一個 Id 有兩筆；
+        /// - 項目指到的 media 不在 `Presentation.images`、指到的 part 不在
+        ///   `Presentation.preservedParts`（沿著 part 自己的 relationship 一路查
+        ///   下去）；
+        /// - 保留的 part 名稱不能安全寫出，或與 pptx-swift 自己寫的 part 相同；
+        /// - 片段裡有帶 `spid` 屬性的元素（舊式 OLE／控制項：它指的是 VML 繪圖
+        ///   part 裡的圖形，投影片與那個 part 之間的 relationship 沒有任何屬性
+        ///   寫出 Id，無從保留）。
+        ///
+        /// `attributes` 是帶不走的那些引用的屬性名稱；是哪一個 Id、為什麼帶不走，
+        /// 在 `WriteBlocker.detail`。
         case relationshipReference(part: PassthroughPart, attributes: [String])
         /// 原樣 XML 寫出後會是不合法的投影片：無法解析、不是恰好一個根元素、根元素
         /// 外有文字，或根元素不能放在這個位置（例如 `ShapeFill.raw` 的根不是
@@ -175,6 +195,10 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
     /// `topLevelElementId`（#12 審查 R2 M-1）。
     public let enclosingGroupIds: [Int]
     public let reason: Reason
+    /// 原因的補充說明，目前只有 `relationshipReference` 會給：帶不走的是哪一個
+    /// Id、為什麼（PsychQuant/pptx-swift#16）。`reasonDescription` 與 `description`
+    /// 會把它寫進訊息；`nil` 時用通用的說法。不參與 `==`。
+    public let detail: String?
 
     public init(
         slideIndex: Int,
@@ -182,7 +206,8 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         elementId: Int?,
         elementName: String?,
         enclosingGroupIds: [Int] = [],
-        reason: Reason
+        reason: Reason,
+        detail: String? = nil
     ) {
         self.slideIndex = slideIndex
         self.element = element
@@ -190,6 +215,13 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         self.elementName = elementName
         self.enclosingGroupIds = enclosingGroupIds
         self.reason = reason
+        self.detail = detail
+    }
+
+    public static func == (lhs: WriteBlocker, rhs: WriteBlocker) -> Bool {
+        lhs.slideIndex == rhs.slideIndex && lhs.element == rhs.element && lhs.elementId == rhs.elementId
+            && lhs.elementName == rhs.elementName && lhs.enclosingGroupIds == rhs.enclosingGroupIds
+            && lhs.reason == rhs.reason
     }
 
     /// 投影片頂層（`p:spTree` 的直接子元素）中包含這個元素的那一個的 id：元素在
@@ -218,11 +250,11 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         case .unsupportedMedia:
             return "含音訊、影片或換場音效：pptx-swift 尚未建模播放觸發、時間軸（p:timing）與換場音效，寫出會遺失播放能力"
         case .relationshipReference(.wholeElement, let attributes) where storesContentInAnotherPart:
-            return "內容存放在檔案的另一個 part，透過 relationship（\(attributes.joined(separator: "、"))）引用；"
-                + "pptx-swift 會重新配置 relationship，無法保證寫出後仍指向它"
+            return "內容存放在檔案的另一個 part，透過 relationship（\(attributes.joined(separator: "、"))）引用，"
+                + "但 pptx-swift 無法帶著它存檔：" + (detail ?? Self.uncarriedRelationship)
         case .relationshipReference(let part, let attributes):
-            return "\(spaced(part.label(in: element)))引用了 relationship（\(attributes.joined(separator: "、"))）；"
-                + "pptx-swift 無法安全地確保該 rId 在重新配置後仍有效、且不與新配的 rId 衝突"
+            return "\(spaced(part.label(in: element)))引用了 relationship（\(attributes.joined(separator: "、"))），"
+                + "但 pptx-swift 無法帶著它存檔：" + (detail ?? Self.uncarriedRelationship)
         case .malformedPassthroughXML(.wholeElement, let detail):
             return "原樣 XML \(detail)，寫出會產生不合法的投影片"
         case .malformedPassthroughXML(let part, let detail):
@@ -263,6 +295,10 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         label.last?.isASCII == true ? label + " " : label
     }
 
+    /// `relationshipReference` 沒有 `detail` 時的通用說法。
+    private static let uncarriedRelationship =
+        "投影片的 preservedRelationships 沒有對應的項目，或該項目指向的 part／media 不在簡報裡，或它指向 pptx-swift 會重新產生的 part"
+
     private var storesContentInAnotherPart: Bool {
         if case .embeddedObject(let kind)? = element { return kind.storesContentInAnotherPart }
         return false
@@ -277,12 +313,25 @@ public extension Presentation {
     ///
     /// 例外：`unsupportedMedia` 依讀檔時設定的 `Slide.containsUnsupportedMedia`
     /// 旗標判斷，刪掉媒體元素不會解除它（見 `WriteBlocker.Reason.unsupportedMedia`）。
+    ///
+    /// 原樣片段引用的 relationship 只要帶得走就不是 blocker（#16，見
+    /// `WriteBlocker.Reason.relationshipReference`）。
     var writeBlockers: [WriteBlocker] {
+        writeBlockers(preserved: PreservedContentPlan(self))
+    }
+}
+
+extension Presentation {
+    /// `writeBlockers`，保留內容的配置已經算好時用（`PptxWriter.write` 只算一次）。
+    func writeBlockers(preserved: PreservedContentPlan) -> [WriteBlocker] {
         slides.enumerated().flatMap { index, slide in
             (slide.containsUnsupportedMedia
                 ? [WriteBlocker(slideIndex: index, element: nil, elementId: nil, elementName: nil, reason: .unsupportedMedia)]
                 : [])
-            + slide.elements.flatMap { WriteBlockerScan.blockers(in: $0, slideIndex: index, enclosingGroupIds: []) }
+            + slide.elements.flatMap {
+                WriteBlockerScan.blockers(in: $0, slideIndex: index, enclosingGroupIds: [],
+                                          relationships: preserved.slides[index])
+            }
         }
     }
 }
@@ -365,6 +414,22 @@ extension DrawingTable {
     }
 }
 
+extension SlideElement {
+    /// 這個元素（群組則連同裡面的元素）會被原樣寫出的全部片段，依文件順序。
+    /// `.raw` 元素整個就是一段。保留的 relationship 是否「還被引用」就看這份清單
+    /// （`PreservedContentPlan`，#16）。
+    var passthroughFragments: [PassthroughFragment] {
+        switch self {
+        case .shape(let shape): return shape.passthroughFragments
+        case .connector(let connector): return connector.passthroughFragments
+        case .picture(let picture): return picture.passthroughFragments
+        case .group(let group): return group.passthroughFragments + group.elements.flatMap(\.passthroughFragments)
+        case .graphicFrame(let frame): return frame.table?.passthroughFragments ?? []
+        case .raw(let raw): return [PassthroughFragment(part: .wholeElement, xml: raw.xml)]
+        }
+    }
+}
+
 private func spPrPassthroughFragments(
     geometry: GeometryDefinition, fill: ShapeFill?, outline: ShapeOutline?,
     effectXML: String?, scene3dXML: String?, sp3dXML: String?, extLstXML: String?, styleXML: String?
@@ -392,10 +457,16 @@ enum WriteBlockerScan {
         "http://purl.oclc.org/ooxml/officeDocument/relationships",
     ]
 
-    static func blockers(in element: SlideElement, slideIndex: Int, enclosingGroupIds: [Int]) -> [WriteBlocker] {
-        func make(_ kind: WriteBlocker.Element, _ id: Int?, _ name: String?, _ reason: WriteBlocker.Reason) -> WriteBlocker {
+    /// `relationships` 是這張投影片保留的 relationship（哪些引用帶得走）；預設是
+    /// 「什麼都沒有保留」，任何引用都帶不走。
+    static func blockers(
+        in element: SlideElement, slideIndex: Int, enclosingGroupIds: [Int],
+        relationships: PreservedContentPlan.SlideRelationships = .init()
+    ) -> [WriteBlocker] {
+        func make(_ kind: WriteBlocker.Element, _ id: Int?, _ name: String?, _ reason: WriteBlocker.Reason,
+                  _ detail: String? = nil) -> WriteBlocker {
             WriteBlocker(slideIndex: slideIndex, element: kind, elementId: id, elementName: name,
-                         enclosingGroupIds: enclosingGroupIds, reason: reason)
+                         enclosingGroupIds: enclosingGroupIds, reason: reason, detail: detail)
         }
         func scan(_ kind: WriteBlocker.Element, _ id: Int, _ name: String, _ geometry: GeometryDefinition?,
                   _ fragments: [PassthroughFragment]) -> [WriteBlocker] {
@@ -404,7 +475,9 @@ enum WriteBlockerScan {
                 result.append(make(kind, id, name, .invalidPresetGeometry(prst: prst)))
             }
             for fragment in fragments {
-                if let reason = reason(for: fragment) { result.append(make(kind, id, name, reason)) }
+                if let found = reason(for: fragment, relationships: relationships) {
+                    result.append(make(kind, id, name, found.reason, found.detail))
+                }
             }
             return result
         }
@@ -417,18 +490,22 @@ enum WriteBlockerScan {
         case .group(let group):
             return scan(.group, group.id, group.name, nil, group.passthroughFragments)
                 + group.elements.flatMap {
-                    blockers(in: $0, slideIndex: slideIndex, enclosingGroupIds: enclosingGroupIds + [group.id])
+                    blockers(in: $0, slideIndex: slideIndex, enclosingGroupIds: enclosingGroupIds + [group.id],
+                             relationships: relationships)
                 }
         case .raw(let raw):
             let kind: WriteBlocker.Element = raw.embeddedObjectKind.map { .embeddedObject($0) }
                 ?? .unmodeled(localName: raw.localName)
             let fragment = PassthroughFragment(part: .wholeElement, xml: raw.xml)
             let name = firstElementName(in: raw.xml)
-            if raw.referencesRelationship {
-                let attributes = (try? inspect(fragment)).flatMap { $0.isEmpty ? nil : $0 } ?? ["r:*"]
-                return [make(kind, raw.elementIds.first, name, .relationshipReference(part: .wholeElement, attributes: attributes))]
+            // 旗標說有引用、XML 裡卻找不到（或 XML 無法解析）：不知道引用的是哪一個
+            // relationship，無從保留，照舊拒絕。
+            if raw.referencesRelationship, (try? inspect(fragment))?.isEmpty ?? true {
+                return [make(kind, raw.elementIds.first, name, .relationshipReference(part: .wholeElement, attributes: ["r:*"]),
+                             "元素標示為引用了 relationship（referencesRelationship），但它的 XML 裡找不到是哪一個")]
             }
-            return reason(for: fragment).map { [make(kind, raw.elementIds.first, name, $0)] } ?? []
+            return reason(for: fragment, relationships: relationships)
+                .map { [make(kind, raw.elementIds.first, name, $0.reason, $0.detail)] } ?? []
         case .graphicFrame(let frame):
             if let table = frame.table {
                 // 表格的原樣片段（a:tblPr、a:tcPr、各層的 a:extLst，#17）。
@@ -446,14 +523,40 @@ enum WriteBlockerScan {
         !prst.isEmpty && prst != ShapeGeometry.unknown.rawValue && prst != ShapeGeometry.custom.rawValue
     }
 
-    private static func reason(for fragment: PassthroughFragment) -> WriteBlocker.Reason? {
+    /// 片段擋下存檔的原因：格式不對，或它引用的 relationship 有帶不走的（原因在
+    /// `detail`）。引用全部帶得走的片段不是 blocker（#16）。
+    private static func reason(
+        for fragment: PassthroughFragment, relationships: PreservedContentPlan.SlideRelationships
+    ) -> (reason: WriteBlocker.Reason, detail: String?)? {
         do {
-            let attributes = try inspect(fragment)
-            return attributes.isEmpty ? nil : .relationshipReference(part: fragment.part, attributes: attributes)
+            let found = try examine(fragment)
+            guard !found.relationshipAttributes.isEmpty else { return nil }
+            var names: [String] = []
+            var problems: [String] = []
+            if found.hasLegacyShapeId {
+                // 舊式 OLE／控制項：`spid` 指的是 VML 繪圖 part 裡的圖形，那個
+                // relationship 沒有 Id 可以保留。整段都帶不走。
+                names = found.relationshipAttributes.map(\.name)
+                problems = ["片段裡有帶 spid 屬性的元素（舊式 OLE 物件或控制項），它靠投影片與 VML 繪圖 part 之間、"
+                    + "沒有寫出 Id 的 relationship 找到圖形，pptx-swift 無法保留那個 relationship"]
+            } else {
+                for attribute in found.relationshipAttributes {
+                    guard let problem = relationships.problem(ofReferenceTo: attribute.value) else { continue }
+                    names.append(attribute.name)
+                    if !problems.contains(problem) { problems.append(problem) }
+                }
+            }
+            guard !names.isEmpty else { return nil }
+            // 同一個屬性名稱只列一次（R3 M-1'：一個表格的 16 個 r:embed 不必逐一列出）。
+            var seen = Set<String>()
+            names = names.filter { seen.insert($0).inserted }
+            let detail = problems.prefix(3).joined(separator: "；")
+                + (problems.count > 3 ? "（另有 \(problems.count - 3) 個引用也帶不走）" : "")
+            return (.relationshipReference(part: fragment.part, attributes: names), detail)
         } catch let problem as FragmentProblem {
-            return .malformedPassthroughXML(part: fragment.part, detail: problem.detail)
+            return (.malformedPassthroughXML(part: fragment.part, detail: problem.detail), nil)
         } catch {
-            return .malformedPassthroughXML(part: fragment.part, detail: FragmentProblem.unparsable.detail)
+            return (.malformedPassthroughXML(part: fragment.part, detail: FragmentProblem.unparsable.detail), nil)
         }
     }
 
@@ -490,6 +593,23 @@ enum WriteBlockerScan {
     /// enum 的 associated value，建構時沒有地方丟錯，而 `writeBlockers` 本來就是
     /// 「事先列出、存檔時拒絕」的單一機制。
     static func inspect(_ fragment: PassthroughFragment) throws -> [String] {
+        var seen = Set<String>()
+        return try examine(fragment).relationshipAttributes.map(\.name).filter { seen.insert($0).inserted }
+    }
+
+    /// 一段片段裡與 relationship 有關的內容。
+    struct FragmentReferences {
+        /// 每一個 relationships 命名空間的屬性：名稱與值（引用的 Id）。元素依文件
+        /// 順序，同一個元素的屬性依名稱。
+        var relationshipAttributes: [(name: String, value: String)] = []
+        /// 片段裡有沒有帶 `spid` 屬性（沒有命名空間）的元素：`p:oleObj`／
+        /// `p:control` 的舊式寫法，指向 VML 繪圖 part 裡的圖形。
+        var hasLegacyShapeId = false
+    }
+
+    /// `inspect` 的完整版：同樣的核對，回傳每個 relationship 屬性的名稱與值，以及
+    /// 片段是否含 `spid`（#16）。
+    static func examine(_ fragment: PassthroughFragment) throws -> FragmentReferences {
         let wrapped = "<pptx-swift-fragment"
             + " xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\""
             + " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""
@@ -516,17 +636,17 @@ enum WriteBlockerScan {
             if let namespaces = fragment.part.allowedRootNamespaces, !namespaces.contains(root.uri ?? "") {
                 throw FragmentProblem.unexpectedNamespace(found: root.name ?? root.localName ?? "?", uri: root.uri)
             }
-            // 同一個屬性名稱只列一次（R3 M-1'：一個表格的 16 個 r:embed 不必逐一列出）。
-            var seen = Set<String>()
-            // 同一個元素的屬性沒有固定順序，各次解析可能不同；排序讓訊息每次都一樣。
-            return try document.nodes(forXPath: "//*[@*]")
-                .flatMap { element in
-                    try element.nodes(forXPath: "@*")
-                        .filter { relationshipNamespaces.contains($0.uri ?? "") }
-                        .map { $0.name ?? $0.localName ?? "?" }
-                        .sorted()
-                }
-                .filter { seen.insert($0).inserted }
+            var found = FragmentReferences()
+            for element in try document.nodes(forXPath: "//*[@*]") {
+                let attributes = try element.nodes(forXPath: "@*")
+                if attributes.contains(where: { $0.name == "spid" }) { found.hasLegacyShapeId = true }
+                // 同一個元素的屬性沒有固定順序，各次解析可能不同；排序讓訊息每次都一樣。
+                found.relationshipAttributes += attributes
+                    .filter { relationshipNamespaces.contains($0.uri ?? "") }
+                    .map { (name: $0.name ?? $0.localName ?? "?", value: $0.stringValue ?? "") }
+                    .sorted { $0.name < $1.name }
+            }
+            return found
         }
     }
 

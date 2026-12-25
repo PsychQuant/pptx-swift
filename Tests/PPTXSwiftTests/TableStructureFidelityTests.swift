@@ -441,27 +441,55 @@ struct TableStructureFidelityTests {
         }
     }
 
-    // MARK: - 原樣片段的 relationship 引用：拒絕存檔
+    // MARK: - 原樣片段的 relationship 引用
 
     static let pictureFillCellProperties =
         "<a:tcPr><a:blipFill><a:blip r:embed=\"rId2\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></a:tcPr>"
 
-    /// `a:tcPr` 的填色可以是圖片（`a:blipFill r:embed`）。writer 每張投影片的 rels
-    /// 都從頭配置，原樣寫回的舊 rId 不是懸空就是指到別的 part，所以拒絕存檔
-    /// （同 #12 審查 C1 對 `spPr` 的處理）；把那一格的 `tcPrXML` 換掉之後就能存檔。
-    @Test func `A cell picture fill read from a file is listed as a blocker and refused at save`() throws {
+    /// 寫出的投影片 1 的 `xpath` 那些 `a:blip` 的 `r:embed`，以及各自指到的圖。
+    static func writtenBlips(_ xpath: String, in package: PackageInspector) throws -> [(id: String?, image: Data?)] {
+        let slide = try package.xml("ppt/slides/slide1.xml")
+        return try withExtendedLifetime(slide) {
+            try slide.nodes(forXPath: xpath).map { node in
+                let id = (node as? XMLElement)?.attribute(forLocalName: "embed", uri: TableProbePackage.nsR)?.stringValue
+                return (id, try RelationshipProbePackage.imageData(for: id, in: package))
+            }
+        }
+    }
+
+    /// `a:tcPr` 的填色可以是圖片（`a:blipFill r:embed`）。#17 當時這樣的儲存格拒絕
+    /// 存檔（原樣寫回的 Id 在 writer 重新配置的 rels 裡不是懸空就是指到別的 part）；
+    /// PsychQuant/pptx-swift#16 之後，它引用的 relationship 連同那張圖一起保留，以
+    /// 原本的 Id 寫回。拿掉投影片上那一筆保留的 relationship 就又帶不走了，blocker
+    /// 指出是哪一格；把那一格的 `tcPrXML` 換掉之後又能存檔。
+    @Test func `A cell picture fill read from a file is saved with its image, and blocks only when its relationship is gone`() throws {
         var pres = try TableProbePackage.read(
             frameXML: TableProbePackage.frameXML(headerCellProperties: Self.pictureFillCellProperties))
+        #expect(pres.writeBlockers == [])
+        let fillImage = try #require(pres.images.first { $0.fileName == "image2.png" }?.data,
+                                     "probe assumption: rId2 is image2.png")
+        try TemporaryPPTX.written(pres, "table-17-tcpr-blip") { url in
+            let package = try PackageInspector(url)
+            defer { package.cleanup() }
+            #expect(try RelationshipProbePackage.integrityViolations(package) == [])
+            let blips = try Self.writtenBlips("//*[local-name()='tcPr']/*[local-name()='blipFill']/*[local-name()='blip']", in: package)
+            #expect(blips.map(\.id) == ["rId2"], "the fragment is written as it was read")
+            #expect(blips.first?.image == fillImage, "the cell's fill must still be its own image")
+        }
+
+        pres.slides[0].preservedRelationships = []
         #expect(pres.writeBlockers == [
             WriteBlocker(slideIndex: 0, element: .graphicFrame, elementId: TableProbePackage.frameId,
                          elementName: TableProbePackage.frameName,
                          reason: .relationshipReference(part: .tableCellProperties(row: 0, column: 0), attributes: ["r:embed"])),
         ])
-        #expect(pres.writeBlockers.first?.description
-                == "投影片 1 的 graphicFrame id=40「MergedTable」：第 1 列第 1 欄儲存格的 tcPr 引用了 relationship（r:embed）；"
-                + "pptx-swift 無法安全地確保該 rId 在重新配置後仍有效、且不與新配的 rId 衝突，拒絕存檔")
+        let description = try #require(pres.writeBlockers.first?.description)
+        #expect(description.hasPrefix(
+            "投影片 1 的 graphicFrame id=40「MergedTable」：第 1 列第 1 欄儲存格的 tcPr 引用了 relationship（r:embed），"
+                + "但 pptx-swift 無法帶著它存檔：投影片的 preservedRelationships 沒有 Id 為「rId2」的項目"), "\(description)")
+        #expect(description.hasSuffix("，拒絕存檔"))
 
-        let url = TemporaryPPTX.url("table-17-tcpr-blip")
+        let url = TemporaryPPTX.url("table-17-tcpr-blip-uncarried")
         defer { try? FileManager.default.removeItem(at: url) }
         let error = #expect(throws: PPTXError.self) { try PptxWriter.write(pres, to: url) }
         guard case .writeError(let message)? = error else {
@@ -493,12 +521,27 @@ struct TableStructureFidelityTests {
         }
     }
 
-    @Test func `A table level picture fill in tblPr read from a file is refused at save`() throws {
+    /// 表格層級的圖片填色（`a:tblPr`）同樣帶著它的圖寫出（#16）；拿掉保留的
+    /// relationship 之後才拒絕。
+    @Test func `A table level picture fill in tblPr read from a file is saved with its image, and blocks only when its relationship is gone`() throws {
         let properties = "<a:tblPr firstRow=\"1\"><a:blipFill><a:blip r:embed=\"rId2\"/><a:tile/></a:blipFill></a:tblPr>"
-        let pres = try TableProbePackage.read(frameXML: TableProbePackage.frameXML(tableProperties: properties))
+        var pres = try TableProbePackage.read(frameXML: TableProbePackage.frameXML(tableProperties: properties))
+        #expect(pres.writeBlockers == [])
+        let fillImage = try #require(pres.images.first { $0.fileName == "image2.png" }?.data,
+                                     "probe assumption: rId2 is image2.png")
+        try TemporaryPPTX.written(pres, "table-17-tblpr-blip") { url in
+            let package = try PackageInspector(url)
+            defer { package.cleanup() }
+            #expect(try RelationshipProbePackage.integrityViolations(package) == [])
+            let blips = try Self.writtenBlips("//*[local-name()='tblPr']/*[local-name()='blipFill']/*[local-name()='blip']", in: package)
+            #expect(blips.map(\.id) == ["rId2"])
+            #expect(blips.first?.image == fillImage)
+        }
+
+        pres.slides[0].preservedRelationships = []
         #expect(pres.writeBlockers.map(\.reason) == [.relationshipReference(part: .tableProperties, attributes: ["r:embed"])])
         #expect(pres.writeBlockers.first?.reasonDescription.hasPrefix("表格的 tblPr 引用了 relationship（r:embed）") == true)
-        let url = TemporaryPPTX.url("table-17-tblpr-blip")
+        let url = TemporaryPPTX.url("table-17-tblpr-blip-uncarried")
         defer { try? FileManager.default.removeItem(at: url) }
         #expect(throws: PPTXError.self) { try PptxWriter.write(pres, to: url) }
         #expect(!FileManager.default.fileExists(atPath: url.path))

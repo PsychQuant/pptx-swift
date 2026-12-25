@@ -7,8 +7,12 @@ public struct PptxWriter {
 
     /// 將 Presentation 寫入 .pptx 檔案
     public static func write(_ presentation: Presentation, to url: URL) throws {
+        // 原樣片段引用的 relationship 與它們指到的 part 之中，還被引用、要寫出的
+        // 那些（#16）。blocker 的判斷與下面的寫出用同一份。
+        let preserved = PreservedContentPlan(presentation)
+
         // 在建立任何暫存檔之前先擋下寫出去會遺失內容的投影片（#5）：不要默默丟掉。
-        try validateSupportedContent(presentation)
+        try validateSupportedContent(presentation, preserved: preserved)
 
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("che-pptx-mcp-write")
@@ -19,13 +23,14 @@ public struct PptxWriter {
 
         // media 的 part 名稱與 content type（#1）：先決定，投影片的 image
         // relationship、[Content_Types].xml 與 ppt/media/ 都依同一份配置
-        // 只寫出有圖片用到的 media：刪掉的投影片上的圖片不該留在檔案裡
-        let media = MediaPartPlan(images: presentation.imagesInUse)
+        // 只寫出有圖片或保留的 relationship 用到的 media：刪掉的投影片上的圖片不該
+        // 留在檔案裡
+        let media = MediaPartPlan(images: presentation.imagesInUse(preserved: preserved))
         // 備忘稿頁：有備忘稿的投影片各一頁，加上它們共用的備忘稿母片
         let notes = NotesPagePlan(presentation)
 
         // 1. 寫入 [Content_Types].xml
-        try writeContentTypes(presentation, media: media, notes: notes, to: tempDir)
+        try writeContentTypes(presentation, media: media, notes: notes, preserved: preserved, to: tempDir)
 
         // 2. 寫入 _rels/.rels
         try writePackageRelationships(to: tempDir)
@@ -44,9 +49,12 @@ public struct PptxWriter {
 
         // 7. 寫入每張投影片
         for (index, slide) in presentation.slides.enumerated() {
-            try writeSlide(slide, index: index, media: media, notes: notes, to: tempDir)
+            try writeSlide(slide, index: index, media: media, notes: notes,
+                           preserved: preserved.slides[index], preservedPartNames: preserved.partNames, to: tempDir)
         }
         try writeNotesPages(notes, theme: presentation.theme, to: tempDir)
+        // 原樣保留的 part（圖表、SmartArt、內嵌物件……）與它們自己的 rels（#16）
+        try writePreservedParts(preserved, media: media, to: tempDir)
 
         // 8. 寫入 media
         try writeMedia(media, to: tempDir)
@@ -65,32 +73,43 @@ public struct PptxWriter {
     ///   embedded or linked media or a transition sound (#5); passthrough XML
     ///   — a `.raw` element (#9) or a raw `spPr`／`grpSpPr`／`p:style`
     ///   fragment (#12 review C1; a picture's own, and its `p:blipFill` fill
-    ///   mode, since #14) — that references a relationship; a raw
-    ///   fragment that does not parse; a preset geometry whose `prst` is a
-    ///   `ShapeGeometry` sentinel. See `WriteBlocker` for why each is refused.
-    ///   A table's raw fragments (`a:tblPr`／`a:tcPr`／`a:extLst`, #17) are
-    ///   held to the same two checks as the `spPr` ones.
+    ///   mode, since #14) — that references a relationship which cannot be
+    ///   carried (see below); a raw fragment that does not parse; a preset
+    ///   geometry whose `prst` is a `ShapeGeometry` sentinel. See
+    ///   `WriteBlocker` for why each is refused. A table's raw fragments
+    ///   (`a:tblPr`／`a:tcPr`／`a:extLst`, #17) are held to the same two
+    ///   checks as the `spPr` ones.
     ///
-    /// relationship 引用一律拒絕、不嘗試重新配號：pptx-swift 每張投影片的 rels
-    /// 都從頭配置（`SlideImageRelationships` 從 rId2 起算，#1 既有設計），無法
-    /// 安全地知道原始 rId 在新配置下是否仍指向同一個 part、或撞上新配的 rId
-    /// ——#12 審查實測到後者：形狀的圖片填色 `rId2` 被 writer 重新配給同一張
-    /// 投影片上的圖片，結果形狀顯示成另一張圖。重新配號並改寫原樣 XML 是
-    /// PsychQuant/pptx-swift#16 的範圍。
-    private static func validateSupportedContent(_ presentation: Presentation) throws {
-        if let blocker = presentation.writeBlockers.first {
+    /// 原樣片段的 relationship 引用（PsychQuant/pptx-swift#16）：片段保持逐字不變，
+    /// 它引用的 relationship 以**原本的 Id** 寫回投影片的 rels
+    /// （`Slide.preservedRelationships`），指到的 part 與 media 一起寫出；writer 自己
+    /// 配置的 relationship（版面配置、typed 圖片、備忘稿頁）改用不與它們相同的 Id。
+    /// 這樣就不會再有 #12 審查實測到的情況（形狀的圖片填色 `rId2` 被 writer 配給
+    /// 同一張投影片上的圖片，形狀顯示成另一張圖）。不採「重新配號並改寫片段」，
+    /// 理由見 `PreservedRelationship`。只有帶不走的引用才拒絕：沒有對應的項目、
+    /// 項目指到的 part／media 不在簡報裡、part 名稱不能安全寫出、或舊式的 `spid`
+    /// OLE（見 `WriteBlocker.Reason.relationshipReference`）。
+    private static func validateSupportedContent(
+        _ presentation: Presentation, preserved: PreservedContentPlan
+    ) throws {
+        if let blocker = presentation.writeBlockers(preserved: preserved).first {
             throw PPTXError.writeError(blocker.description)
         }
     }
 
-    /// 寫出的投影片 XML 裡，所有**不在** writer 自己配置的位置上的
-    /// relationships 命名空間屬性（`writeBlockers` 的最後防線）。writer 只替
-    /// `p:pic/p:blipFill/a:blip` 的 `r:embed`／`r:link` 配置 relationship，而
-    /// 且那個 `p:pic` 到 `p:spTree` 之間只會有 writer 自己寫的 `p:grpSp`；
-    /// 其他任何位置的 `r:` 屬性都是從原始檔帶過來的舊 rId。`writeBlockers`
-    /// 已經擋掉所有已知的原樣片段，這裡在原樣欄位日後擴充卻忘了登記時兜底，
-    /// 確保 writer 永遠不會寫出指錯 part 的 rId。
-    static func strayRelationshipReferences(inSlideXML xml: String) throws -> [String] {
+    /// 寫出的投影片 XML 裡，所有**既不在** writer 自己配置的位置上、引用的也
+    /// **不是**這張投影片保留的 relationship 的 relationships 命名空間屬性
+    /// （`writeBlockers` 的最後防線）。writer 只替 `p:pic/p:blipFill/a:blip` 的
+    /// `r:embed`／`r:link` 配置 relationship，而且那個 `p:pic` 到 `p:spTree` 之間
+    /// 只會有 writer 自己寫的 `p:grpSp`；其他任何位置的 `r:` 屬性都是原樣片段從
+    /// 原始檔帶過來的 Id，它的值必須是寫進這張投影片 rels 的保留 relationship
+    /// （`preservedIds`，#16）。`writeBlockers` 已經擋掉所有帶不走的引用，這裡在
+    /// 原樣欄位日後擴充卻忘了登記時兜底——沒登記的片段不算「引用」，它的
+    /// relationship 不會被寫出，這裡就會抓到——確保 writer 永遠不會寫出懸空或
+    /// 指錯 part 的 Id。
+    static func strayRelationshipReferences(
+        inSlideXML xml: String, preservedIds: Set<String> = []
+    ) throws -> [String] {
         let document: XMLDocument
         do {
             document = try XMLDocument(xmlString: xml, options: [])
@@ -106,13 +125,17 @@ public struct PptxWriter {
                 guard WriteBlockerScan.relationshipNamespaces.contains(node.uri ?? "") else { continue }
                 let owner = node.parent as? XMLElement
                 if let owner, isWriterOwnedPictureBlip(owner) { continue }
+                if let value = node.stringValue, preservedIds.contains(value) { continue }
                 strays.append("<\(owner?.name ?? "?")> \(node.name ?? "?")=\"\(node.stringValue ?? "")\"")
             }
             return strays
         }
     }
 
-    private static func isWriterOwnedPictureBlip(_ blip: XMLElement) -> Bool {
+    /// `blip` 是不是 typed 圖片自己的 `a:blip`：`p:pic/p:blipFill/a:blip`，而且那個
+    /// `p:pic` 到 `p:spTree` 之間只有 `p:grpSp`。它的 `r:embed`／`r:link` 由 writer
+    /// 配置；`PptxReader` 用同一個判斷決定哪些引用不必保留（#16）。
+    static func isWriterOwnedPictureBlip(_ blip: XMLElement) -> Bool {
         guard blip.localName == "blip",
               let blipFill = blip.parent as? XMLElement, blipFill.localName == "blipFill",
               let pic = blipFill.parent as? XMLElement, pic.localName == "pic" else { return false }
@@ -191,7 +214,8 @@ public struct PptxWriter {
     // MARK: - Content Types
 
     private static func writeContentTypes(
-        _ presentation: Presentation, media: MediaPartPlan, notes: NotesPagePlan, to dir: URL
+        _ presentation: Presentation, media: MediaPartPlan, notes: NotesPagePlan,
+        preserved: PreservedContentPlan, to dir: URL
     ) throws {
         // 每個 media part 都要有 content type，否則整個套件無效（PowerPoint 會要求修復）
         let builtInDefaults: Set<String> = ["rels", "xml", "png", "jpeg", "jpg"]
@@ -228,6 +252,11 @@ public struct PptxWriter {
 
         for part in media.overriddenParts {
             xml += "\n  <Override PartName=\"/ppt/media/\(escapeXML(part.name))\" ContentType=\"\(escapeXML(part.contentType))\"/>"
+        }
+
+        // 原樣保留的 part 各寫一個 Override，content type 照來源宣告的（#16）
+        for part in preserved.parts {
+            xml += "\n  <Override PartName=\"\(escapeXML(contentTypePartName(part.name)))\" ContentType=\"\(escapeXML(contentType(of: part)))\"/>"
         }
 
         xml += "\n</Types>"
@@ -418,7 +447,8 @@ public struct PptxWriter {
     // MARK: - Slide
 
     private static func writeSlide(
-        _ slide: Slide, index: Int, media: MediaPartPlan, notes: NotesPagePlan, to dir: URL
+        _ slide: Slide, index: Int, media: MediaPartPlan, notes: NotesPagePlan,
+        preserved: PreservedContentPlan.SlideRelationships, preservedPartNames: Set<String>, to dir: URL
     ) throws {
         let slidesDir = dir.appendingPathComponent("ppt/slides")
         try FileManager.default.createDirectory(at: slidesDir, withIntermediateDirectories: true)
@@ -426,10 +456,16 @@ public struct PptxWriter {
         let slideRelsDir = dir.appendingPathComponent("ppt/slides/_rels")
         try FileManager.default.createDirectory(at: slideRelsDir, withIntermediateDirectories: true)
 
-        // Shape tree XML（圖片的 r:embed 由 imageRels 配置，rId1 保留給 slideLayout）
+        // writer 自己配的 Id 由小到大：版面配置、圖片（r:embed／r:link，依出現順序）、
+        // 備忘稿頁，一律避開這張投影片保留的 relationship 的 Id（#16）。沒有保留的
+        // 內容時就是以前的配置：版面配置 rId1、圖片從 rId2 起、備忘稿頁接在後面。
+        var relationshipIds = RelationshipIdAllocator(avoiding: preserved.avoidedIds)
+        let layoutId = relationshipIds.allocate()
+
+        // Shape tree XML（圖片的 r:embed 由 imageRels 配置）
         var shapeXML = ""
         var nextId = 2
-        var imageRels = SlideImageRelationships(media: media)
+        var imageRels = SlideImageRelationships(media: media, ids: relationshipIds)
         for element in slide.elements {
             shapeXML += try serializeElement(element, nextId: &nextId, imageRels: &imageRels)
         }
@@ -454,10 +490,11 @@ public struct PptxWriter {
         \(transitionXML)</p:sld>
         """
 
-        let strays = try strayRelationshipReferences(inSlideXML: xml)
+        let strays = try strayRelationshipReferences(
+            inSlideXML: xml, preservedIds: Set(preserved.relationships.map(\.id)))
         guard strays.isEmpty else {
             throw PPTXError.writeError(
-                "投影片 \(index + 1) 的輸出含有不是 pptx-swift 配置的 relationship 引用（\(strays.joined(separator: "、"))），拒絕存檔"
+                "投影片 \(index + 1) 的輸出含有既不是 pptx-swift 配置、也沒有保留的 relationship 引用（\(strays.joined(separator: "、"))），拒絕存檔"
             )
         }
         try xml.write(to: slidesDir.appendingPathComponent("slide\(index + 1).xml"), atomically: true, encoding: .utf8)
@@ -473,14 +510,29 @@ public struct PptxWriter {
             imageRelsXML += "  <Relationship Id=\"\(entry.id)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"\(escapeXML(entry.target))\" TargetMode=\"External\"/>\n"
         }
         // 備忘稿頁的 relationship 接在圖片的後面配號
-        let notesRelXML = notes.page(forSlideAt: index).map { page in
-            "  <Relationship Id=\"rId\(2 + imageRels.entries.count + imageRels.linkEntries.count)\" Type=\"\(NotesPagePlan.pageRelationshipType)\" Target=\"../\(page.partName)\"/>\n"
+        let notesPage = notes.page(forSlideAt: index)
+        let notesId = notesPage.map { _ in imageRels.allocateId() }
+        let notesRelXML = notesPage.map { page in
+            "  <Relationship Id=\"\(notesId ?? "")\" Type=\"\(NotesPagePlan.pageRelationshipType)\" Target=\"../\(page.partName)\"/>\n"
         } ?? ""
+        // 原樣片段引用的 relationship：Id 與來源相同，Target 依寫出的位置重新算（#16）
+        let preservedRelsXML = try preserved.relationships
+            .map {
+                try preservedRelationshipXML($0, from: "ppt/slides/slide\(index + 1).xml", media: media,
+                                             partNames: preservedPartNames)
+            }
+            .joined()
+        // 最後防線：同一份 rels 裡 Id 不能重複（writer 配的與保留的不能相同）。
+        let relationshipIdsWritten = [layoutId] + imageRels.entries.map(\.id) + imageRels.linkEntries.map(\.id)
+            + [notesId].compactMap { $0 } + preserved.relationships.map(\.id)
+        guard Set(relationshipIdsWritten).count == relationshipIdsWritten.count else {
+            throw PPTXError.writeError("投影片 \(index + 1) 的 relationship Id 有重複（\(relationshipIdsWritten.joined(separator: "、"))），拒絕存檔")
+        }
         let slideRels = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
-        \(imageRelsXML)\(notesRelXML)</Relationships>
+          <Relationship Id="\(layoutId)" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+        \(imageRelsXML)\(notesRelXML)\(preservedRelsXML)</Relationships>
         """
         try slideRels.write(to: slideRelsDir.appendingPathComponent("slide\(index + 1).xml.rels"), atomically: true, encoding: .utf8)
     }
@@ -528,8 +580,9 @@ public struct PptxWriter {
         case .raw(let raw):
             // 原樣寫回已經是 self-contained 的原始 XML（`RawSlideElement.xml`，見
             // `PptxReader.selfContainedXMLString`），不重新組裝、不動 nextId
-            // （沒有型別化的 id 欄位可以配置）。relationship 引用的安全性已在
-            // `validateSupportedContent`（`Presentation.writeBlockers`）把關，
+            // （沒有型別化的 id 欄位可以配置）。它引用的 relationship 以原本的 Id
+            // 寫進這張投影片的 rels（#16）；帶不走的引用已在
+            // `validateSupportedContent`（`Presentation.writeBlockers`）擋下，
             // 這裡不會走到不安全的情況（PsychQuant/pptx-swift#9）。
             return "      \(raw.xml)\n"
         }
@@ -953,8 +1006,8 @@ public struct PptxWriter {
     ///
     /// 沒有原樣片段、也沒有合併資訊的表格（程式建立的表格）寫出的內容與 #17 之前
     /// 逐位元組相同：空的 `<a:tblPr/>`／`<a:tcPr/>`、不帶屬性的 `<a:tc>`。原樣片段
-    /// 的 relationship 引用已在 `validateSupportedContent`
-    /// （`Presentation.writeBlockers`）把關。
+    /// 引用的 relationship 以原本的 Id 寫進投影片的 rels（#16），帶不走的已在
+    /// `validateSupportedContent`（`Presentation.writeBlockers`）擋下。
     private static func serializeGraphicFrame(_ frame: GraphicFrame, nextId: inout Int) -> String {
         guard let table = frame.table else { return "" }
         let id = frame.id > 0 ? frame.id : nextId
@@ -1169,9 +1222,10 @@ public struct PptxWriter {
 
 /// The image relationships of one slide part, allocated as pictures are
 /// serialized: one relationship per distinct media part, `rId2` upward
-/// (`rId1` is the slide layout). The Id a picture carried in its source
-/// package (`Picture.imageRelationshipId`) is not reused — it belonged to a
-/// relationship part this writer does not reproduce.
+/// (`rId1` is the slide layout) unless the slide carries preserved
+/// relationships, whose Ids are skipped (#16). The Id a picture carried in
+/// its source package (`Picture.imageRelationshipId`) is not reused — it
+/// belonged to a relationship part this writer does not reproduce.
 struct SlideImageRelationships {
     let media: MediaPartPlan
     private(set) var entries: [(id: String, partName: String)] = []
@@ -1182,11 +1236,20 @@ struct SlideImageRelationships {
     private(set) var linkEntries: [(id: String, target: String)] = []
     private var idByPartName: [String: String] = [:]
     private var idByExternalTarget: [String: String] = [:]
-    /// Next Id to allocate, `rId2` upward (`rId1` is the slide layout).
-    private var nextRelId = 2
+    /// Hands out the Ids. By default `rId2` upward (`rId1` is the slide
+    /// layout); the writer passes one that has already given the layout its
+    /// Id and that avoids the slide's preserved relationship Ids.
+    private var ids: RelationshipIdAllocator
 
-    init(media: MediaPartPlan) {
+    init(media: MediaPartPlan, ids: RelationshipIdAllocator = RelationshipIdAllocator(startingAt: 2)) {
         self.media = media
+        self.ids = ids
+    }
+
+    /// The next free Id of this slide's relationships, for a relationship
+    /// that is not an image (the notes page).
+    mutating func allocateId() -> String {
+        ids.allocate()
     }
 
     /// The relationship Id for the picture's media part, or nil when the
@@ -1203,8 +1266,7 @@ struct SlideImageRelationships {
             )
         }
         if let id = idByPartName[partName] { return id }
-        let id = "rId\(nextRelId)"
-        nextRelId += 1
+        let id = ids.allocate()
         idByPartName[partName] = id
         entries.append((id, partName))
         return id
@@ -1215,8 +1277,7 @@ struct SlideImageRelationships {
     /// relationship, matching how `embedId(for:)` shares one per media part.
     mutating func linkId(for target: String) -> String {
         if let id = idByExternalTarget[target] { return id }
-        let id = "rId\(nextRelId)"
-        nextRelId += 1
+        let id = ids.allocate()
         idByExternalTarget[target] = id
         linkEntries.append((id, target))
         return id

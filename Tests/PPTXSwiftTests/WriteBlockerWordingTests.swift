@@ -12,9 +12,11 @@ struct WriteBlockerWordingTests {
 
     /// 審查者在真實檔案看到的形狀：`mc:AlternateContent` 的 Choice 與 Fallback 都是
     /// 表格 graphicFrame（同一個 `cNvPr id=4`），儲存格用圖片填色而帶 `r:embed`。
+    /// 引用的 `rId99` 在來源檔的 rels 裡沒有：帶得走的引用不再是 blocker
+    /// （PsychQuant/pptx-swift#16），這裡要測的是 blocker 的用語。
     static func tableFrame(cellImages: Int) -> String {
         let cells = (0..<cellImages).map { _ in
-            "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr><a:blipFill><a:blip r:embed=\"rId2\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></a:tcPr></a:tc>"
+            "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr><a:blipFill><a:blip r:embed=\"rId99\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></a:tcPr></a:tc>"
         }.joined()
         return "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"4\" name=\"表格 3\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"
             + "<p:xfrm><a:off x=\"914400\" y=\"914400\"/><a:ext cx=\"4572000\" cy=\"914400\"/></p:xfrm>"
