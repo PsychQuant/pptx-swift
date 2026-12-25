@@ -19,30 +19,34 @@ public struct PptxWriter {
 
         // media 的 part 名稱與 content type（#1）：先決定，投影片的 image
         // relationship、[Content_Types].xml 與 ppt/media/ 都依同一份配置
-        let media = MediaPartPlan(images: presentation.images)
+        // 只寫出有圖片用到的 media：刪掉的投影片上的圖片不該留在檔案裡
+        let media = MediaPartPlan(images: presentation.imagesInUse)
+        // 備忘稿頁：有備忘稿的投影片各一頁，加上它們共用的備忘稿母片
+        let notes = NotesPagePlan(presentation)
 
         // 1. 寫入 [Content_Types].xml
-        try writeContentTypes(presentation, media: media, to: tempDir)
+        try writeContentTypes(presentation, media: media, notes: notes, to: tempDir)
 
         // 2. 寫入 _rels/.rels
         try writePackageRelationships(to: tempDir)
 
         // 3. 寫入 ppt/presentation.xml
-        try writePresentationXML(presentation, to: tempDir)
+        try writePresentationXML(presentation, notes: notes, to: tempDir)
 
         // 4. 寫入 ppt/_rels/presentation.xml.rels
-        try writePresentationRelationships(presentation, to: tempDir)
+        try writePresentationRelationships(presentation, notes: notes, to: tempDir)
 
         // 5. 寫入 theme
-        try writeTheme(presentation.theme, to: tempDir)
+        try writeTheme(presentation.theme, partName: "theme1.xml", to: tempDir)
 
         // 6. 寫入 slide master 和 layout
         try writeSlideMasterAndLayout(to: tempDir)
 
         // 7. 寫入每張投影片
         for (index, slide) in presentation.slides.enumerated() {
-            try writeSlide(slide, index: index, media: media, to: tempDir)
+            try writeSlide(slide, index: index, media: media, notes: notes, to: tempDir)
         }
+        try writeNotesPages(notes, theme: presentation.theme, to: tempDir)
 
         // 8. 寫入 media
         try writeMedia(media, to: tempDir)
@@ -60,9 +64,12 @@ public struct PptxWriter {
     ///   `Presentation.writeBlockers` entry's description: a slide with
     ///   embedded or linked media or a transition sound (#5); passthrough XML
     ///   — a `.raw` element (#9) or a raw `spPr`／`grpSpPr`／`p:style`
-    ///   fragment (#12 review C1) — that references a relationship; a raw
+    ///   fragment (#12 review C1; a picture's own, and its `p:blipFill` fill
+    ///   mode, since #14) — that references a relationship; a raw
     ///   fragment that does not parse; a preset geometry whose `prst` is a
     ///   `ShapeGeometry` sentinel. See `WriteBlocker` for why each is refused.
+    ///   A table's raw fragments (`a:tblPr`／`a:tcPr`／`a:extLst`, #17) are
+    ///   held to the same two checks as the `spPr` ones.
     ///
     /// relationship 引用一律拒絕、不嘗試重新配號：pptx-swift 每張投影片的 rels
     /// 都從頭配置（`SlideImageRelationships` 從 rId2 起算，#1 既有設計），無法
@@ -183,7 +190,9 @@ public struct PptxWriter {
 
     // MARK: - Content Types
 
-    private static func writeContentTypes(_ presentation: Presentation, media: MediaPartPlan, to dir: URL) throws {
+    private static func writeContentTypes(
+        _ presentation: Presentation, media: MediaPartPlan, notes: NotesPagePlan, to dir: URL
+    ) throws {
         // 每個 media part 都要有 content type，否則整個套件無效（PowerPoint 會要求修復）
         let builtInDefaults: Set<String> = ["rels", "xml", "png", "jpeg", "jpg"]
         let mediaDefaults = media.defaultContentTypes
@@ -211,6 +220,10 @@ public struct PptxWriter {
             xml += """
               <Override PartName="/ppt/slides/slide\(index + 1).xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
             """
+        }
+
+        for part in notes.contentTypes {
+            xml += "\n  <Override PartName=\"/ppt/\(part.name)\" ContentType=\"\(part.contentType)\"/>"
         }
 
         for part in media.overriddenParts {
@@ -243,7 +256,7 @@ public struct PptxWriter {
 
     // MARK: - Presentation XML
 
-    private static func writePresentationXML(_ presentation: Presentation, to dir: URL) throws {
+    private static func writePresentationXML(_ presentation: Presentation, notes: NotesPagePlan, to dir: URL) throws {
         let pptDir = dir.appendingPathComponent("ppt")
         try FileManager.default.createDirectory(at: pptDir, withIntermediateDirectories: true)
 
@@ -262,7 +275,7 @@ public struct PptxWriter {
           <p:sldMasterIdLst>
             <p:sldMasterId id="2147483648" r:id="rId1"/>
           </p:sldMasterIdLst>
-          <p:sldIdLst>
+        \(notes.masterListXML)  <p:sldIdLst>
         \(slideIdList)  </p:sldIdLst>
           <p:sldSz cx="\(presentation.slideSize.width)" cy="\(presentation.slideSize.height)"/>
           <p:notesSz cx="\(presentation.slideSize.height)" cy="\(presentation.slideSize.width)"/>
@@ -274,7 +287,7 @@ public struct PptxWriter {
 
     // MARK: - Presentation Relationships
 
-    private static func writePresentationRelationships(_ presentation: Presentation, to dir: URL) throws {
+    private static func writePresentationRelationships(_ presentation: Presentation, notes: NotesPagePlan, to dir: URL) throws {
         let relsDir = dir.appendingPathComponent("ppt/_rels")
         try FileManager.default.createDirectory(at: relsDir, withIntermediateDirectories: true)
 
@@ -290,6 +303,7 @@ public struct PptxWriter {
             rels += "  <Relationship Id=\"\(rId)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide\(index + 1).xml\"/>\n"
         }
 
+        rels += notes.presentationRelationshipXML
         rels += "</Relationships>"
 
         try rels.write(to: relsDir.appendingPathComponent("presentation.xml.rels"), atomically: true, encoding: .utf8)
@@ -297,7 +311,7 @@ public struct PptxWriter {
 
     // MARK: - Theme
 
-    private static func writeTheme(_ theme: Theme?, to dir: URL) throws {
+    private static func writeTheme(_ theme: Theme?, partName: String, to dir: URL) throws {
         let themeDir = dir.appendingPathComponent("ppt/theme")
         try FileManager.default.createDirectory(at: themeDir, withIntermediateDirectories: true)
 
@@ -338,7 +352,7 @@ public struct PptxWriter {
         </a:theme>
         """
 
-        try xml.write(to: themeDir.appendingPathComponent("theme1.xml"), atomically: true, encoding: .utf8)
+        try xml.write(to: themeDir.appendingPathComponent(partName), atomically: true, encoding: .utf8)
     }
 
     // MARK: - Slide Master & Layout
@@ -357,6 +371,7 @@ public struct PptxWriter {
                      xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
                      xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
           <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
+          <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
           <p:sldLayoutIdLst>
             <p:sldLayoutId id="2147483649" r:id="rId1"/>
           </p:sldLayoutIdLst>
@@ -402,7 +417,9 @@ public struct PptxWriter {
 
     // MARK: - Slide
 
-    private static func writeSlide(_ slide: Slide, index: Int, media: MediaPartPlan, to dir: URL) throws {
+    private static func writeSlide(
+        _ slide: Slide, index: Int, media: MediaPartPlan, notes: NotesPagePlan, to dir: URL
+    ) throws {
         let slidesDir = dir.appendingPathComponent("ppt/slides")
         try FileManager.default.createDirectory(at: slidesDir, withIntermediateDirectories: true)
 
@@ -427,7 +444,7 @@ public struct PptxWriter {
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-               xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+               xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"\(slide.isHidden ? " show=\"0\"" : "")>
           <p:cSld>
             <p:spTree>
               <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
@@ -455,13 +472,31 @@ public struct PptxWriter {
         for entry in imageRels.linkEntries {
             imageRelsXML += "  <Relationship Id=\"\(entry.id)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"\(escapeXML(entry.target))\" TargetMode=\"External\"/>\n"
         }
+        // 備忘稿頁的 relationship 接在圖片的後面配號
+        let notesRelXML = notes.page(forSlideAt: index).map { page in
+            "  <Relationship Id=\"rId\(2 + imageRels.entries.count + imageRels.linkEntries.count)\" Type=\"\(NotesPagePlan.pageRelationshipType)\" Target=\"../\(page.partName)\"/>\n"
+        } ?? ""
         let slideRels = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
           <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
-        \(imageRelsXML)</Relationships>
+        \(imageRelsXML)\(notesRelXML)</Relationships>
         """
         try slideRels.write(to: slideRelsDir.appendingPathComponent("slide\(index + 1).xml.rels"), atomically: true, encoding: .utf8)
+    }
+
+    // MARK: - Notes Pages
+
+    private static func writeNotesPages(_ notes: NotesPagePlan, theme: Theme?, to dir: URL) throws {
+        guard !notes.pages.isEmpty else { return }
+        let pptDir = dir.appendingPathComponent("ppt")
+        // 每個母片各有自己的佈景主題 part，備忘稿母片不能共用投影片母片的
+        try writeTheme(theme, partName: NotesPagePlan.themeFileName, to: dir)
+        for part in notes.parts {
+            let url = pptDir.appendingPathComponent(part.name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try part.xml.write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 
     // MARK: - Element Serialization
@@ -852,9 +887,25 @@ public struct PptxWriter {
         if let embedId { blipAttrs += " r:embed=\"\(embedId)\"" }
         if let linkId { blipAttrs += " r:link=\"\(linkId)\"" }
         let blipXML = blipAttrs.isEmpty ? "<a:blip/>" : "<a:blip\(blipAttrs)/>"
-        // CT_BlipFillProperties order: blip, srcRect, then the fill mode (#2)
+        // CT_BlipFillProperties order: blip, srcRect, then the fill mode (#2).
+        // The fill mode is the default stretch unless the source had a tile
+        // or a non-default stretch, kept verbatim (#14).
         let srcRectXML = try picture.sourceRect.map { try serializeSourceRect($0, pictureId: id) } ?? ""
         let xfrmXML = serializeTransform(picture.transform, source: picture.transformSource)
+        let fillModeXML = picture.fillModeXML ?? "<a:stretch><a:fillRect/></a:stretch>"
+        // `p:spPr`（PsychQuant/pptx-swift#14）：與 `serializeShape` 相同的
+        // `CT_ShapeProperties` 順序（幾何、填色、`ln`、效果、scene3d、sp3d、extLst），
+        // 用同一組 helper。幾何以外的每一段只在有值時才多寫一行，`p:style` 也是，
+        // 所以程式建出來的圖片（`rect`、其餘皆 nil）寫出的 `p:pic` 與以前逐字相同。
+        let geometryXML = serializeGeometry(picture.geometryDefinition)
+        let spPrExtras: [String] = [
+            try serializeFill(picture.fill, elementId: id),
+            try picture.outline.map(serializeLine) ?? "",
+            picture.effectXML ?? "", picture.scene3dXML ?? "", picture.sp3dXML ?? "", picture.extLstXML ?? "",
+        ]
+        let spPrExtrasXML: String = spPrExtras.filter { !$0.isEmpty }.map { "\n          \($0)" }.joined()
+        // CT_Picture's sequence: nvPicPr, blipFill, spPr, style?, extLst?
+        let styleXML = picture.styleXML.map { "\n        \($0)" } ?? ""
 
         return """
               <p:pic>
@@ -865,12 +916,12 @@ public struct PptxWriter {
                 </p:nvPicPr>
                 <p:blipFill>
                   \(blipXML)\(srcRectXML)
-                  <a:stretch><a:fillRect/></a:stretch>
+                  \(fillModeXML)
                 </p:blipFill>
-                <p:spPr>
+                <p:spPr\(bwModeAttribute(picture.blackWhiteMode))>
                   \(xfrmXML)
-                  <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-                </p:spPr>
+                  \(geometryXML)\(spPrExtrasXML)
+                </p:spPr>\(styleXML)
               </p:pic>
 
         """
@@ -891,6 +942,19 @@ public struct PptxWriter {
         return "<a:srcRect\(attributes)/>"
     }
 
+    /// 表格的 `p:graphicFrame`。`a:tbl` 裡沒有 typed 模型的部分（`a:tblPr`、
+    /// `a:tcPr`，以及 `a:gridCol`／`a:tr`／`a:tc` 的 `a:extLst`）是模型上的原樣
+    /// XML，寫回各自在 schema 裡的位置（PsychQuant/pptx-swift#17）：
+    ///
+    /// - `CT_Table`：`tblPr`、`tblGrid`、`tr…`
+    /// - `CT_TableCol`（`a:gridCol`）：`extLst`
+    /// - `CT_TableRow`：`tc…`、`extLst`
+    /// - `CT_TableCell`：`txBody`、`tcPr`、`extLst`
+    ///
+    /// 沒有原樣片段、也沒有合併資訊的表格（程式建立的表格）寫出的內容與 #17 之前
+    /// 逐位元組相同：空的 `<a:tblPr/>`／`<a:tcPr/>`、不帶屬性的 `<a:tc>`。原樣片段
+    /// 的 relationship 引用已在 `validateSupportedContent`
+    /// （`Presentation.writeBlockers`）把關。
     private static func serializeGraphicFrame(_ frame: GraphicFrame, nextId: inout Int) -> String {
         guard let table = frame.table else { return "" }
         let id = frame.id > 0 ? frame.id : nextId
@@ -898,17 +962,27 @@ public struct PptxWriter {
 
         var gridXML = ""
         for col in table.columns {
-            gridXML += "          <a:gridCol w=\"\(col.width)\"/>\n"
+            if let extLstXML = col.extLstXML {
+                gridXML += "          <a:gridCol w=\"\(col.width)\">\(extLstXML)</a:gridCol>\n"
+            } else {
+                gridXML += "          <a:gridCol w=\"\(col.width)\"/>\n"
+            }
         }
 
         var rowsXML = ""
         for row in table.rows {
             rowsXML += "          <a:tr h=\"\(row.height)\">\n"
             for cell in row.cells {
-                rowsXML += "            <a:tc>\n"
+                rowsXML += "            <a:tc\(tableCellAttributes(cell))>\n"
                 rowsXML += "              \(serializeTextBody(cell.textBody, wrappingElement: "a:txBody"))\n"
-                rowsXML += "              <a:tcPr/>\n"
+                rowsXML += "              \(cell.tcPrXML ?? "<a:tcPr/>")\n"
+                if let extLstXML = cell.extLstXML {
+                    rowsXML += "              \(extLstXML)\n"
+                }
                 rowsXML += "            </a:tc>\n"
+            }
+            if let extLstXML = row.extLstXML {
+                rowsXML += "            \(extLstXML)\n"
             }
             rowsXML += "          </a:tr>\n"
         }
@@ -930,7 +1004,7 @@ public struct PptxWriter {
                 <a:graphic>
                   <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">
                     <a:tbl>
-                      <a:tblPr/>
+                      \(table.tblPrXML ?? "<a:tblPr/>")
                       <a:tblGrid>
         \(gridXML)              </a:tblGrid>
         \(rowsXML)            </a:tbl>
@@ -939,6 +1013,22 @@ public struct PptxWriter {
               </p:graphicFrame>
 
         """
+    }
+
+    /// The `rowSpan`／`gridSpan`／`hMerge`／`vMerge`／`id` attributes of an
+    /// `<a:tc>` opening tag (`CT_TableCell`'s attribute order), or the empty
+    /// string for an ordinary cell — each is omitted at its schema default
+    /// (1／1／false／false／absent), the same "no value, no attribute"
+    /// convention as `xfrmTransformAttributes`, so a cell that is not part of
+    /// a merge is written exactly as before (PsychQuant/pptx-swift#17).
+    private static func tableCellAttributes(_ cell: TableCell) -> String {
+        var attrs = ""
+        if cell.rowSpan > 1 { attrs += " rowSpan=\"\(cell.rowSpan)\"" }
+        if cell.gridSpan > 1 { attrs += " gridSpan=\"\(cell.gridSpan)\"" }
+        if cell.horizontalMerge { attrs += " hMerge=\"1\"" }
+        if cell.verticalMerge { attrs += " vMerge=\"1\"" }
+        if let cellId = cell.cellId { attrs += " id=\"\(escapeXML(cellId))\"" }
+        return attrs
     }
 
     /// `wrappingElement` defaults to `p:txBody` (`CT_Shape`'s own type, used
@@ -973,6 +1063,9 @@ public struct PptxWriter {
                 if let font = run.properties.fontName {
                     rPrChildren += "<a:latin typeface=\"\(escapeXML(font))\"/>"
                 }
+                if let font = run.properties.eastAsianFontName {
+                    rPrChildren += "<a:ea typeface=\"\(escapeXML(font))\"/>"
+                }
 
                 let rPrXML = rPrAttrs.isEmpty && rPrChildren.isEmpty
                     ? "<a:rPr lang=\"en-US\" dirty=\"0\"/>"
@@ -992,7 +1085,29 @@ public struct PptxWriter {
             paragraphsXML = "<a:p><a:endParaRPr lang=\"en-US\"/></a:p>"
         }
 
-        return "<\(wrappingElement)><a:bodyPr/><a:lstStyle/>\(paragraphsXML)</\(wrappingElement)>"
+        return "<\(wrappingElement)>\(serializeBodyProperties(textBody.bodyProperties))<a:lstStyle/>\(paragraphsXML)</\(wrappingElement)>"
+    }
+
+    /// `a:bodyPr` from the typed fields: `wrap`, the four insets, `anchor`, and
+    /// the autofit child. Default properties stay the bare `<a:bodyPr/>` the
+    /// writer always produced.
+    private static func serializeBodyProperties(_ properties: BodyProperties) -> String {
+        var attrs = ""
+        if let wrap = properties.wrap { attrs += " wrap=\"\(escapeXML(wrap))\"" }
+        if let margins = properties.margins {
+            if let left = margins.left { attrs += " lIns=\"\(left)\"" }
+            if let top = margins.top { attrs += " tIns=\"\(top)\"" }
+            if let right = margins.right { attrs += " rIns=\"\(right)\"" }
+            if let bottom = margins.bottom { attrs += " bIns=\"\(bottom)\"" }
+        }
+        if let anchor = properties.anchor { attrs += " anchor=\"\(escapeXML(anchor))\"" }
+        let autoFit: String
+        switch properties.autoFit {
+        case .shrinkText: autoFit = "<a:normAutofit/>"
+        case .noAutoFit: autoFit = "<a:noAutofit/>"
+        case .normal, nil: autoFit = ""
+        }
+        return autoFit.isEmpty ? "<a:bodyPr\(attrs)/>" : "<a:bodyPr\(attrs)>\(autoFit)</a:bodyPr>"
     }
 
     // MARK: - Media
@@ -1041,7 +1156,7 @@ public struct PptxWriter {
 
     // MARK: - Helpers
 
-    private static func escapeXML(_ text: String) -> String {
+    static func escapeXML(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")

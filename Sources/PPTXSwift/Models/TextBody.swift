@@ -73,6 +73,10 @@ public struct TextRunProperties {
     public var underline: String?     // "sng", "dbl", etc.
     public var strikethrough: String? // "sngStrike", "dblStrike"
     public var fontName: String?
+    /// East Asian typeface (`a:ea`), used for CJK characters. `fontName` is the
+    /// Latin typeface (`a:latin`); a run of mixed Chinese and Latin text needs
+    /// both, or the CJK glyphs fall back to the theme font.
+    public var eastAsianFontName: String?
     public var color: String?         // hex RGB
     public var schemeColor: String?   // theme color name
     public var language: String?
@@ -128,6 +132,9 @@ public struct BodyProperties {
     public init() {}
 }
 
+/// `.shrinkText` is `a:normAutofit` (text shrinks on overflow) and `.noAutoFit`
+/// is `a:noAutofit`. `.normal` writes no autofit element (the application
+/// default); `PptxReader` never produces it.
 public enum AutoFitType {
     case normal
     case shrinkText

@@ -83,9 +83,14 @@ public struct PptxReader {
             from: tempDir.appendingPathComponent("ppt/_rels/presentation.xml.rels")
         )
 
+        /// 關係指到的 part；Target 可以是相對路徑，也可以是從封裝根目錄開始的 `/ppt/…`。
+        func partPath(_ rel: Rel) -> String? {
+            existingPartPath(target: rel.target, relativeTo: "ppt/presentation.xml", packageRoot: tempDir)
+        }
+
         // 3. 解析 theme
-        if let themeRel = presRels.first(where: { $0.isTheme }) {
-            let themeURL = tempDir.appendingPathComponent("ppt/\(themeRel.target)")
+        if let themePath = presRels.first(where: { $0.isTheme }).flatMap(partPath) {
+            let themeURL = tempDir.appendingPathComponent(themePath)
             if FileManager.default.fileExists(atPath: themeURL.path) {
                 let themeData = try Data(contentsOf: themeURL)
                 let themeXML = try XMLDocument(data: themeData)
@@ -93,23 +98,20 @@ public struct PptxReader {
             }
         }
 
-        // 4. 解析每張投影片
-        let slideRels = presRels.filter { $0.isSlide }
-            .sorted { $0.target.localizedStandardCompare($1.target) == .orderedAscending }
+        // 4. 解析每張投影片（依 p:sldIdLst 的順序，不是檔名的順序）
+        let slideRels = try slidesInPresentationOrder(presRels, presentationXML: presXML)
 
         var placeholderCache: [String: PlaceholderTransforms] = [:]
         for slideRel in slideRels {
-            let slideURL = tempDir.appendingPathComponent("ppt/\(slideRel.target)")
+            guard let slidePartPath = partPath(slideRel) else { continue }
+            let slideURL = tempDir.appendingPathComponent(slidePartPath)
             guard FileManager.default.fileExists(atPath: slideURL.path) else { continue }
 
             let slideData = try Data(contentsOf: slideURL)
-            let slideXML = try XMLDocument(data: slideData)
+            let slideXML = try XMLDocument(data: BlankText.protected(slideData))
 
             // 投影片的 relationships
-            let slideFileName = (slideRel.target as NSString).lastPathComponent
-            let slideRelsURL = tempDir.appendingPathComponent("ppt/slides/_rels/\(slideFileName).rels")
-            let slidePartPath = resolvePartPath(target: slideRel.target, relativeTo: "ppt/presentation.xml")
-                ?? "ppt/slides/\(slideFileName)"
+            let slideRelsURL = tempDir.appendingPathComponent(relationshipsPath(ofPart: slidePartPath))
             let slideRelationships = ((try? parseRelationships(from: slideRelsURL)) ?? []).map { rel in
                 var rel = rel
                 rel.mediaFileName = resolvedMediaFileName(for: rel, sourcePartPath: slidePartPath, packageRoot: tempDir)
@@ -123,11 +125,12 @@ public struct PptxReader {
                     cache: &placeholderCache))
 
             // 解析 notes
-            if let notesRel = slideRelationships.first(where: { $0.isNotesSlide }) {
-                let notesURL = tempDir.appendingPathComponent("ppt/slides/\(notesRel.target)")
+            if let notesRel = slideRelationships.first(where: { $0.isNotesSlide }),
+               let notesPath = existingPartPath(target: notesRel.target, relativeTo: slidePartPath, packageRoot: tempDir) {
+                let notesURL = tempDir.appendingPathComponent(notesPath)
                 if FileManager.default.fileExists(atPath: notesURL.path) {
                     let notesData = try Data(contentsOf: notesURL)
-                    let notesXML = try XMLDocument(data: notesData)
+                    let notesXML = try XMLDocument(data: BlankText.protected(notesData))
                     slide.notes = try parseNotes(from: notesXML)
                 }
             }
@@ -141,7 +144,8 @@ public struct PptxReader {
         // 6. 解析 slide masters
         let masterRels = presRels.filter { $0.isSlideMaster }
         for masterRel in masterRels {
-            let masterURL = tempDir.appendingPathComponent("ppt/\(masterRel.target)")
+            guard let masterPath = partPath(masterRel) else { continue }
+            let masterURL = tempDir.appendingPathComponent(masterPath)
             if FileManager.default.fileExists(atPath: masterURL.path) {
                 let masterData = try Data(contentsOf: masterURL)
                 let masterXML = try XMLDocument(data: masterData)
@@ -153,7 +157,8 @@ public struct PptxReader {
         // 7. 解析 slide layouts
         let layoutRels = presRels.filter { $0.isSlideLayout }
         for layoutRel in layoutRels {
-            let layoutURL = tempDir.appendingPathComponent("ppt/\(layoutRel.target)")
+            guard let layoutPath = partPath(layoutRel) else { continue }
+            let layoutURL = tempDir.appendingPathComponent(layoutPath)
             if FileManager.default.fileExists(atPath: layoutURL.path) {
                 let layoutData = try Data(contentsOf: layoutURL)
                 let layoutXML = try XMLDocument(data: layoutData)
@@ -182,7 +187,7 @@ public struct PptxReader {
     ) -> PlaceholderTransforms? {
         func partPath(_ rels: [Rel], from sourcePath: String, where matches: (Rel) -> Bool) -> String? {
             rels.first { matches($0) && !$0.isExternal }
-                .flatMap { resolvePartPath(target: $0.target, relativeTo: sourcePath) }
+                .flatMap { existingPartPath(target: $0.target, relativeTo: sourcePath, packageRoot: packageRoot) }
         }
         func document(_ path: String) -> XMLDocument? {
             (try? Data(contentsOf: packageRoot.appendingPathComponent(path))).flatMap { try? XMLDocument(data: $0) }
@@ -190,9 +195,8 @@ public struct PptxReader {
         guard let layoutPath = partPath(relationships, from: slidePartPath, where: \.isSlideLayout) else { return nil }
         if let cached = cache[layoutPath] { return cached }
 
-        let layoutName = layoutPath as NSString
-        let relsPath = "\(layoutName.deletingLastPathComponent)/_rels/\(layoutName.lastPathComponent).rels"
-        let layoutRels = (try? parseRelationships(from: packageRoot.appendingPathComponent(relsPath))) ?? []
+        let relsURL = packageRoot.appendingPathComponent(relationshipsPath(ofPart: layoutPath))
+        let layoutRels = (try? parseRelationships(from: relsURL)) ?? []
         let masterPath = partPath(layoutRels, from: layoutPath, where: \.isSlideMaster)
         let transforms = PlaceholderTransforms(layout: document(layoutPath), master: masterPath.flatMap(document))
         cache[layoutPath] = transforms
@@ -210,6 +214,29 @@ public struct PptxReader {
             let cy = Int(sldSz.attribute(forName: "cy")?.stringValue ?? "") ?? 6858000
             presentation.slideSize = SlideSize(width: cx, height: cy)
         }
+    }
+
+    /// The slide relationships in the order the presentation shows them.
+    ///
+    /// The order is `p:sldIdLst`'s, one `p:sldId` per slide. Part names say
+    /// nothing about it: a program can move a slide by changing only this list,
+    /// so `slide2.xml` can be the first slide. A slide part the list leaves
+    /// out is not a slide of the presentation. Only a package without a usable
+    /// list falls back to the order of the part names.
+    private static func slidesInPresentationOrder(_ relationships: [Rel], presentationXML: XMLDocument) throws -> [Rel] {
+        let slides = relationships.filter { $0.isSlide }
+        let listed = try presentationXML.nodes(forXPath: "//*[local-name()='sldIdLst']/*[local-name()='sldId']")
+            .compactMap { node -> Rel? in
+                // `p:sldId` has both `id` (a number) and `r:id`; only the
+                // latter is in the relationships namespace.
+                let attributes = (node as? XMLElement)?.attributes ?? []
+                guard let id = attributes.first(where: {
+                    $0.localName == "id" && WriteBlockerScan.relationshipNamespaces.contains($0.uri ?? "")
+                })?.stringValue else { return nil }
+                return slides.first { $0.id == id }
+            }
+        guard listed.isEmpty else { return listed }
+        return slides.sorted { $0.target.localizedStandardCompare($1.target) == .orderedAscending }
     }
 
     // MARK: - Relationships
@@ -237,6 +264,13 @@ public struct PptxReader {
 
     // MARK: - Part names
 
+    /// The relationships part of `partPath`: `ppt/slides/slide1.xml` has
+    /// `ppt/slides/_rels/slide1.xml.rels`.
+    private static func relationshipsPath(ofPart partPath: String) -> String {
+        let name = partPath as NSString
+        return "\(name.deletingLastPathComponent)/_rels/\(name.lastPathComponent).rels"
+    }
+
     /// The media file name an image relationship points at, or nil unless all
     /// hold: the relationship is an internal image relationship, its target
     /// resolves (relative to `sourcePartPath`) to exactly `ppt/media/<name>`,
@@ -244,7 +278,8 @@ public struct PptxReader {
     /// really inside the package's `ppt/media`).
     static func resolvedMediaFileName(for rel: Rel, sourcePartPath: String, packageRoot: URL) -> String? {
         guard rel.isImage, !rel.isExternal,
-              let partPath = resolvePartPath(target: rel.target, relativeTo: sourcePartPath) else { return nil }
+              let partPath = existingPartPath(target: rel.target, relativeTo: sourcePartPath, packageRoot: packageRoot)
+        else { return nil }
         let segments = partPath.split(separator: "/")
         guard segments.count == 3, segments[0] == "ppt", segments[1] == "media" else { return nil }
 
@@ -300,10 +335,11 @@ public struct PptxReader {
     /// Resolves a relationship `Target` to a package part name (OPC, ECMA-376
     /// Part 2 §9.3): relative targets resolve against the source part's
     /// directory, a leading `/` means the package root, targets are
-    /// percent-decoded, and `.` / `..` segments are normalised. Returns nil
-    /// for an empty target or one that climbs above the package root.
-    static func resolvePartPath(target: String, relativeTo sourcePartPath: String) -> String? {
-        let decoded = target.removingPercentEncoding ?? target
+    /// percent-decoded unless `decoding` is false, and `.` / `..` segments are
+    /// normalised. Returns nil for an empty target or one that climbs above the
+    /// package root.
+    static func resolvePartPath(target: String, relativeTo sourcePartPath: String, decoding: Bool = true) -> String? {
+        let decoded = decoding ? target.removingPercentEncoding ?? target : target
         guard !decoded.isEmpty else { return nil }
         var segments: [Substring] = decoded.hasPrefix("/")
             ? []
@@ -320,6 +356,16 @@ public struct PptxReader {
             }
         }
         return segments.isEmpty ? nil : segments.joined(separator: "/")
+    }
+
+    /// The file in the package that a relationship `Target` names, or nil when
+    /// there is none. OPC names a zip entry as the target spells it
+    /// (`slide%203.xml`), but some programs write the decoded name
+    /// (`slide 3.xml`), so the target is looked up as written first.
+    static func existingPartPath(target: String, relativeTo sourcePartPath: String, packageRoot: URL) -> String? {
+        [false, true].lazy
+            .compactMap { resolvePartPath(target: target, relativeTo: sourcePartPath, decoding: $0) }
+            .first { FileManager.default.fileExists(atPath: packageRoot.appendingPathComponent($0).path) }
     }
 
     // MARK: - Theme
@@ -396,6 +442,11 @@ public struct PptxReader {
         from xml: XMLDocument, relationships: [Rel], placeholders: PlaceholderTransforms?
     ) throws -> Slide {
         var slide = Slide()
+
+        // `show` 預設是 true，只有明確寫成 false 才是隱藏的投影片
+        if let show = xml.rootElement()?.attribute(forName: "show")?.stringValue {
+            slide.isHidden = !parseXSDBoolean(show)
+        }
 
         // 解析 shape tree
         if let spTree = try xml.nodes(forXPath: "//*[local-name()='spTree']").first as? XMLElement {
@@ -572,30 +623,29 @@ public struct PptxReader {
 
         // Crop (#2)
         picture.sourceRect = try parseSourceRect(element)
+        // Fill mode: tile, or a stretch that is not the default (#14)
+        picture.fillModeXML = parseFillMode(element)
 
-        // Position and size. `Picture` has never modeled its own spPr's
-        // fill／outline／geometry (they're discarded below) — `serializePicture`
-        // unconditionally writes `<a:prstGeom prst="rect">` regardless of what
-        // was read, a pre-existing gap larger than #12's scope (raw-preserving
-        // an unmodeled sibling only helps once the *typed* siblings round-trip
-        // too, which Picture's don't). #12 does not extend `Picture` to the six
-        // new raw-passthrough fields for the same reason #11 also scoped
-        // `Picture` out — documented as a known limitation, not fixed here.
+        // `p:spPr`（PsychQuant/pptx-swift#14）：與 `p:sp`／`p:cxnSp` 同一個 complex
+        // type（`CT_ShapeProperties`），整段交給 `parseShapeProperties`：位置與大小
+        // 之外，裁切形狀（`prstGeom`／`custGeom`）、填色、外框、效果、3-D、`extLst`、
+        // `bwMode` 都進 `Picture` 的對應欄位。以前這些讀進區域變數後就丟掉，
+        // `serializePicture` 再一律寫 `prst="rect"`。沒有幾何的 `spPr`（版面配置
+        // 佔位符裡的圖片）維持預設的 `rect`，與以前寫出的一樣。
         if let spPr = try element.nodes(forXPath: "./*[local-name()='spPr']").first as? XMLElement {
-            var fill: ShapeFill? = nil
-            var outline: ShapeOutline? = nil
-            var geometry = GeometryDefinition.preset(ShapeGeometry.rect.rawValue, adjustments: [])
-            var effectXML: String? = nil
-            var scene3dXML: String? = nil
-            var sp3dXML: String? = nil
-            var extLstXML: String? = nil
-            var blackWhiteMode: String? = nil
             parseShapeProperties(spPr, position: &picture.position, size: &picture.size,
                                rotation: &picture.rotation, flipHorizontal: &picture.flipHorizontal, flipVertical: &picture.flipVertical,
-                               fill: &fill, outline: &outline, geometry: &geometry,
-                               effectXML: &effectXML, scene3dXML: &scene3dXML,
-                               sp3dXML: &sp3dXML, extLstXML: &extLstXML,
-                               blackWhiteMode: &blackWhiteMode)
+                               fill: &picture.fill, outline: &picture.outline, geometry: &picture.geometryDefinition,
+                               effectXML: &picture.effectXML, scene3dXML: &picture.scene3dXML,
+                               sp3dXML: &picture.sp3dXML, extLstXML: &picture.extLstXML,
+                               blackWhiteMode: &picture.blackWhiteMode)
+        }
+
+        // Theme style reference (p:style — PsychQuant/pptx-swift#11 for shapes
+        // and connectors, #14 for pictures), kept verbatim; see
+        // `Shape.styleXML`'s doc comment for why.
+        if let style = try element.nodes(forXPath: "./*[local-name()='style']").first as? XMLElement {
+            picture.styleXML = selfContainedXMLString(for: style)
         }
         if let unowned = unownedTransform(of: element, placeholders: placeholders) {
             picture.position = unowned.transform.position
@@ -607,6 +657,24 @@ public struct PptxReader {
         }
 
         return picture
+    }
+
+    /// `p:blipFill` 的填滿模式（`EG_FillModeProperties`：`a:tile`｜`a:stretch`）的原樣
+    /// XML，預設的拉伸回傳 nil（見 `Picture.fillModeXML`）。預設的拉伸是沒有屬性、
+    /// 沒有子元素或只有一個空的 `<a:fillRect/>` 的 `<a:stretch>`：`fillRect` 省略時
+    /// 就是填滿整個框，兩種寫法等價，`PptxWriter` 一律寫成後者。沒有填滿模式
+    /// （schema 上可省略）也回傳 nil。
+    private static func parseFillMode(_ pic: XMLElement) -> String? {
+        guard let blipFill = elementChildren(of: pic).first(where: { $0.localName == "blipFill" }),
+              let mode = elementChildren(of: blipFill).first(where: { $0.localName == "tile" || $0.localName == "stretch" })
+        else { return nil }
+        if mode.localName == "stretch", (mode.attributes ?? []).isEmpty {
+            let children = elementChildren(of: mode)
+            let isDefaultFillRect = children.count == 1 && children[0].localName == "fillRect"
+                && (children[0].attributes ?? []).isEmpty && elementChildren(of: children[0]).isEmpty
+            if children.isEmpty || isDefaultFillRect { return nil }
+        }
+        return selfContainedXMLString(for: mode)
     }
 
     /// `<a:srcRect>` of a picture's `blipFill`, or nil when there is none.
@@ -693,15 +761,24 @@ public struct PptxReader {
 
     // MARK: - Table
 
+    /// `a:tbl`（`CT_Table`：`tblPr?`、`tblGrid`、`tr*`）。合併資訊（`a:tc` 的
+    /// `gridSpan`／`rowSpan`／`hMerge`／`vMerge`）與 `id` 讀成 typed 欄位；沒有 typed
+    /// 模型的 `a:tblPr`、`a:tcPr`，以及 `a:gridCol`／`a:tr`／`a:tc` 的 `a:extLst`
+    /// 原樣保存（self-contained，同 `p:style` 的機制，PsychQuant/pptx-swift#11／
+    /// #12／#17）。
     private static func parseTable(_ tbl: XMLElement) throws -> DrawingTable {
         var table = DrawingTable()
+
+        if let tblPr = elementChildren(of: tbl).first(where: { $0.localName == "tblPr" }) {
+            table.tblPrXML = nonEmptyPropertiesXML(tblPr)
+        }
 
         // Grid columns
         let gridCols = try tbl.nodes(forXPath: "*[local-name()='tblGrid']/*[local-name()='gridCol']")
         for col in gridCols {
             guard let colElement = col as? XMLElement else { continue }
             let width = Int(colElement.attribute(forName: "w")?.stringValue ?? "0") ?? 0
-            table.columns.append(TableColumn(width: width))
+            table.columns.append(TableColumn(width: width, extLstXML: extensionListXML(in: colElement)))
         }
 
         // Rows
@@ -709,7 +786,7 @@ public struct PptxReader {
         for row in rows {
             guard let rowElement = row as? XMLElement else { continue }
             let height = Int(rowElement.attribute(forName: "h")?.stringValue ?? "0") ?? 0
-            var tableRow = TableRow(height: height)
+            var tableRow = TableRow(height: height, extLstXML: extensionListXML(in: rowElement))
 
             let cells = try rowElement.nodes(forXPath: "*[local-name()='tc']")
             for cell in cells {
@@ -720,6 +797,20 @@ public struct PptxReader {
                     tableCell.textBody = try parseTextBody(txBody)
                 }
 
+                // 合併資訊（#17）：`gridSpan`／`rowSpan` 是 `xsd:int`（預設 1），
+                // `hMerge`／`vMerge` 是 `xsd:boolean`（預設 false，"1" 與 "true"
+                // 都合法）。
+                tableCell.gridSpan = Int(cellElement.attribute(forName: "gridSpan")?.stringValue ?? "") ?? 1
+                tableCell.rowSpan = Int(cellElement.attribute(forName: "rowSpan")?.stringValue ?? "") ?? 1
+                tableCell.horizontalMerge = parseXSDBoolean(cellElement.attribute(forName: "hMerge")?.stringValue)
+                tableCell.verticalMerge = parseXSDBoolean(cellElement.attribute(forName: "vMerge")?.stringValue)
+                tableCell.cellId = cellElement.attribute(forName: "id")?.stringValue
+
+                if let tcPr = elementChildren(of: cellElement).first(where: { $0.localName == "tcPr" }) {
+                    tableCell.tcPrXML = nonEmptyPropertiesXML(tcPr)
+                }
+                tableCell.extLstXML = extensionListXML(in: cellElement)
+
                 tableRow.cells.append(tableCell)
             }
 
@@ -727,6 +818,19 @@ public struct PptxReader {
         }
 
         return table
+    }
+
+    /// `a:tblPr`／`a:tcPr` 的原樣 XML；沒有屬性也沒有子元素的空標籤回傳 `nil`
+    /// （與「沒有這個元素」同義，writer 兩種情況都寫空標籤，見
+    /// `DrawingTable.tblPrXML`／`TableCell.tcPrXML`）。
+    private static func nonEmptyPropertiesXML(_ element: XMLElement) -> String? {
+        guard !(element.attributes ?? []).isEmpty || !elementChildren(of: element).isEmpty else { return nil }
+        return selfContainedXMLString(for: element)
+    }
+
+    /// `parent` 的直接子元素 `a:extLst` 的原樣 XML，沒有則為 `nil`。
+    private static func extensionListXML(in parent: XMLElement) -> String? {
+        elementChildren(of: parent).first(where: { $0.localName == "extLst" }).map(selfContainedXMLString(for:))
     }
 
     // MARK: - Group Shape
@@ -1103,7 +1207,7 @@ public struct PptxReader {
     /// harmless, valid XML — closes both without trying to enumerate every
     /// place OOXML can spell a namespace dependency.
     static func selfContainedXMLString(for element: XMLElement) -> String {
-        var raw = element.xmlString
+        var raw = BlankText.restored(inXML: element.xmlString)
 
         // Every ancestor's locally-declared namespaces, outermost first so a
         // closer (later) re-declaration of the same prefix overrides it —
@@ -1174,6 +1278,19 @@ public struct PptxReader {
         if let bodyPr = try txBody.nodes(forXPath: "*[local-name()='bodyPr']").first as? XMLElement {
             textBody.bodyProperties.wrap = bodyPr.attribute(forName: "wrap")?.stringValue
             textBody.bodyProperties.anchor = bodyPr.attribute(forName: "anchor")?.stringValue
+            let inset: (String) -> Int? = { name in
+                bodyPr.attribute(forName: name)?.stringValue.flatMap { Int($0) }
+            }
+            let margins = TextMargins(top: inset("tIns"), bottom: inset("bIns"),
+                                      left: inset("lIns"), right: inset("rIns"))
+            if margins.top != nil || margins.bottom != nil || margins.left != nil || margins.right != nil {
+                textBody.bodyProperties.margins = margins
+            }
+            if try !bodyPr.nodes(forXPath: "*[local-name()='normAutofit']").isEmpty {
+                textBody.bodyProperties.autoFit = .shrinkText
+            } else if try !bodyPr.nodes(forXPath: "*[local-name()='noAutofit']").isEmpty {
+                textBody.bodyProperties.autoFit = .noAutoFit
+            }
         }
 
         // Paragraphs
@@ -1226,7 +1343,7 @@ public struct PptxReader {
 
         // Text
         if let t = try element.nodes(forXPath: "*[local-name()='t']").first {
-            run.text = t.stringValue ?? ""
+            run.text = BlankText.restored(t.stringValue ?? "")
         }
 
         // Run properties
@@ -1249,6 +1366,9 @@ public struct PptxReader {
             if let latin = try rPr.nodes(forXPath: "*[local-name()='latin']").first as? XMLElement {
                 run.properties.fontName = latin.attribute(forName: "typeface")?.stringValue
             }
+            if let eastAsian = try rPr.nodes(forXPath: "*[local-name()='ea']").first as? XMLElement {
+                run.properties.eastAsianFontName = eastAsian.attribute(forName: "typeface")?.stringValue
+            }
         }
 
         return run
@@ -1256,9 +1376,47 @@ public struct PptxReader {
 
     // MARK: - Notes
 
-    private static func parseNotes(from xml: XMLDocument) throws -> String {
-        let runs = try xml.nodes(forXPath: "//*[local-name()='txBody']//*[local-name()='t']")
-        return runs.compactMap { $0.stringValue }.joined()
+    /// The speaker notes: the text of the notes page's body placeholder, one
+    /// line per paragraph, a line break (`a:br`) counted as a new line too.
+    /// Nil when it holds no text.
+    ///
+    /// A notes page also carries the slide image and may carry a header, a
+    /// footer, a date and a page number; those are not notes. A page without a
+    /// body placeholder (some producers omit it) gives the text of every shape
+    /// that is not one of them.
+    private static func parseNotes(from xml: XMLDocument) throws -> String? {
+        // A body with an equation is in `mc:AlternateContent`, whose `mc:Fallback`
+        // repeats it for programs that cannot show one.
+        let pageFurniture: Set<String> = ["sldImg", "hdr", "ftr", "dt", "sldNum"]
+        let shapes = try xml.nodes(forXPath: "//*[local-name()='sp'][not(ancestor::*[local-name()='Fallback'])]").compactMap { node -> (type: String?, shape: XMLNode) in
+            let placeholder = try node.nodes(forXPath: "*[local-name()='nvSpPr']/*[local-name()='nvPr']/*[local-name()='ph']")
+                .first as? XMLElement
+            // `type` is optional and defaults to `obj`; nil here means "not a placeholder".
+            return (placeholder.map { $0.attribute(forName: "type")?.stringValue ?? "obj" }, node)
+        }
+        let bodies = shapes.filter { $0.type == "body" }
+        let sources = bodies.isEmpty ? shapes.filter { !pageFurniture.contains($0.type ?? "") } : bodies
+
+        var lines: [String] = []
+        for source in sources {
+            for paragraph in try source.shape.nodes(forXPath: "*[local-name()='txBody']/*[local-name()='p']") {
+                var text = ""
+                for child in paragraph.children ?? [] {
+                    switch child.localName {
+                    case "br":
+                        text += "\n"
+                    case "r", "fld":
+                        for t in try child.nodes(forXPath: "*[local-name()='t']") {
+                            text += BlankText.restored(t.stringValue ?? "")
+                        }
+                    default:
+                        break
+                    }
+                }
+                lines.append(text)
+            }
+        }
+        return lines.allSatisfy(\.isEmpty) ? nil : lines.joined(separator: "\n")
     }
 
     // MARK: - Transition

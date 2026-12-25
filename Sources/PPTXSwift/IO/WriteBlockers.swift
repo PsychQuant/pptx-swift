@@ -20,7 +20,8 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         /// `r:id`……）。writer 每張投影片的 rels 都從頭配置（只替 `p:pic` 配
         /// image relationship），原樣片段裡的舊 rId 在新 rels 裡不是懸空、就是
         /// 指向別的 part（例如另一張圖）——PsychQuant/pptx-swift#9 對 `.raw`
-        /// 元素、#12 審查 C1 對 `spPr` 原樣片段。`attributes` 是找到的屬性名稱。
+        /// 元素、#12 審查 C1 對 `spPr` 原樣片段、#17 對表格的原樣片段（`a:tblPr`／
+        /// `a:tcPr` 的圖片填色等）。`attributes` 是找到的屬性名稱。
         case relationshipReference(part: PassthroughPart, attributes: [String])
         /// 原樣 XML 寫出後會是不合法的投影片：無法解析、不是恰好一個根元素、根元素
         /// 外有文字，或根元素不能放在這個位置（例如 `ShapeFill.raw` 的根不是
@@ -41,6 +42,9 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         case shape
         case connector
         case group
+        /// 圖片（`p:pic`）：`spPr`／`p:style`／填滿模式的原樣片段，或哨兵幾何
+        /// （PsychQuant/pptx-swift#14）。
+        case picture
         /// typed 的 `GraphicFrame`（見 `Reason.graphicFrameWithoutTable`）。
         case graphicFrame
         /// 讀成 `.raw` 的內嵌物件（非表格的 graphicFrame，或包著它的
@@ -55,6 +59,7 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
             case .shape: return "形狀"
             case .connector: return "連接線"
             case .group: return "群組"
+            case .picture: return "圖片"
             case .graphicFrame: return "graphicFrame"
             case .embeddedObject(let kind): return kind.displayName
             case .unmodeled(let localName): return "未建模元素 <\(localName)>"
@@ -77,8 +82,21 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         case extensionList
         /// `p:style`。
         case style
+        /// 圖片 `p:blipFill` 的填滿模式（`<a:tile>`／`<a:stretch>`，
+        /// `Picture.fillModeXML`，PsychQuant/pptx-swift#14）。
+        case blipFillMode
         /// 整個未建模元素本身（`.raw`）。
         case wholeElement
+        /// 表格的 `<a:tblPr>`（`DrawingTable.tblPrXML`，PsychQuant/pptx-swift#17）。
+        case tableProperties
+        /// 表格儲存格的 `<a:tcPr>`（`TableCell.tcPrXML`，#17）。`row`／`column` 是
+        /// 儲存格在 `DrawingTable.rows`／`TableRow.cells` 裡的索引（0 起算）。
+        case tableCellProperties(row: Int, column: Int)
+        /// 表格裡的 `<a:extLst>`（#17），索引 0 起算：只有 `column` 是那一欄
+        /// `a:gridCol` 的（`TableColumn.extLstXML`），只有 `row` 是那一列 `a:tr` 的
+        /// （`TableRow.extLstXML`），兩者都有是那個儲存格 `a:tc` 的
+        /// （`TableCell.extLstXML`）。
+        case tableExtensionList(row: Int?, column: Int?)
 
         /// 這個位置的根元素必須屬於的命名空間（Transitional 與 Strict）；`nil` 表示
         /// 不限（#12 審查 R3 L-3'：只比對 local name 的話，`<p:noFill/>` 這種名字對、
@@ -90,9 +108,12 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
                         "http://purl.oclc.org/ooxml/presentationml/main"]
             case .wholeElement:
                 return nil
-            case .geometry, .fill, .outline, .effects, .scene3d, .shape3d, .extensionList:
+            case .geometry, .fill, .outline, .effects, .scene3d, .shape3d, .extensionList, .blipFillMode:
                 return ["http://schemas.openxmlformats.org/drawingml/2006/main",
                         "http://purl.oclc.org/ooxml/drawingml/main"]
+            case .tableProperties, .tableCellProperties, .tableExtensionList:
+                // 表格的片段同樣是 DrawingML（#17）。
+                return PassthroughPart.geometry.allowedRootNamespaces
             }
         }
 
@@ -107,7 +128,11 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
             case .shape3d: return ["sp3d"]
             case .extensionList: return ["extLst"]
             case .style: return ["style"]
+            case .blipFillMode: return ["tile", "stretch"]
             case .wholeElement: return nil
+            case .tableProperties: return ["tblPr"]
+            case .tableCellProperties: return ["tcPr"]
+            case .tableExtensionList: return ["extLst"]
             }
         }
 
@@ -122,7 +147,19 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
             case .shape3d: return "\(container) 的 sp3d"
             case .extensionList: return "\(container) 的 extLst"
             case .style: return "p:style"
+            case .blipFillMode: return "blipFill 的填滿模式"
             case .wholeElement: return "原樣 XML"
+            case .tableProperties: return "表格的 tblPr"
+            case .tableCellProperties(let row, let column):
+                return "第 \(row + 1) 列第 \(column + 1) 欄儲存格的 tcPr"
+            case .tableExtensionList(let row?, let column?):
+                return "第 \(row + 1) 列第 \(column + 1) 欄儲存格的 extLst"
+            case .tableExtensionList(let row?, nil):
+                return "第 \(row + 1) 列（a:tr）的 extLst"
+            case .tableExtensionList(nil, let column?):
+                return "第 \(column + 1) 欄（a:gridCol）的 extLst"
+            case .tableExtensionList(nil, nil):
+                return "表格的 extLst"
             }
         }
     }
@@ -275,6 +312,18 @@ extension Connector {
     }
 }
 
+extension Picture {
+    /// `p:blipFill` 的填滿模式在前（文件順序），接著是與 `Shape` 相同的 `spPr`
+    /// 片段與 `p:style`（PsychQuant/pptx-swift#14）。圖片自己的 `a:blip` 不在這裡：
+    /// 它的 `r:embed`／`r:link` 由 writer 配置，不是原樣片段。
+    var passthroughFragments: [PassthroughFragment] {
+        (fillModeXML.map { [PassthroughFragment(part: .blipFillMode, xml: $0)] } ?? [])
+            + spPrPassthroughFragments(geometry: geometryDefinition, fill: fill, outline: outline,
+                                       effectXML: effectXML, scene3dXML: scene3dXML, sp3dXML: sp3dXML,
+                                       extLstXML: extLstXML, styleXML: styleXML)
+    }
+}
+
 extension GroupShape {
     var passthroughFragments: [PassthroughFragment] {
         var fragments: [PassthroughFragment] = []
@@ -282,6 +331,36 @@ extension GroupShape {
         if let effectXML { fragments.append(PassthroughFragment(part: .effects, xml: effectXML)) }
         if let scene3dXML { fragments.append(PassthroughFragment(part: .scene3d, xml: scene3dXML)) }
         if let extLstXML { fragments.append(PassthroughFragment(part: .extensionList, xml: extLstXML)) }
+        return fragments
+    }
+}
+
+extension DrawingTable {
+    /// 表格會被原樣寫出的全部片段，依文件順序（PsychQuant/pptx-swift#17）：
+    /// `a:tblPr`、各欄 `a:gridCol` 的 `a:extLst`，然後每一列裡各儲存格的 `a:tcPr`
+    /// 與 `a:extLst`、最後是該列自己的 `a:extLst`。`PptxWriter.serializeGraphicFrame`
+    /// 寫出的原樣內容都要列在這裡（理由同 `Shape.passthroughFragments`）。
+    var passthroughFragments: [PassthroughFragment] {
+        var fragments: [PassthroughFragment] = []
+        if let tblPrXML { fragments.append(PassthroughFragment(part: .tableProperties, xml: tblPrXML)) }
+        for (columnIndex, column) in columns.enumerated() {
+            if let xml = column.extLstXML {
+                fragments.append(PassthroughFragment(part: .tableExtensionList(row: nil, column: columnIndex), xml: xml))
+            }
+        }
+        for (rowIndex, row) in rows.enumerated() {
+            for (columnIndex, cell) in row.cells.enumerated() {
+                if let xml = cell.tcPrXML {
+                    fragments.append(PassthroughFragment(part: .tableCellProperties(row: rowIndex, column: columnIndex), xml: xml))
+                }
+                if let xml = cell.extLstXML {
+                    fragments.append(PassthroughFragment(part: .tableExtensionList(row: rowIndex, column: columnIndex), xml: xml))
+                }
+            }
+            if let xml = row.extLstXML {
+                fragments.append(PassthroughFragment(part: .tableExtensionList(row: rowIndex, column: nil), xml: xml))
+            }
+        }
         return fragments
     }
 }
@@ -351,10 +430,15 @@ enum WriteBlockerScan {
             }
             return reason(for: fragment).map { [make(kind, raw.elementIds.first, name, $0)] } ?? []
         case .graphicFrame(let frame):
+            if let table = frame.table {
+                // 表格的原樣片段（a:tblPr、a:tcPr、各層的 a:extLst，#17）。
+                return scan(.graphicFrame, frame.id, frame.name, nil, table.passthroughFragments)
+            }
             return frame.table == nil ? [make(.graphicFrame, frame.id, frame.name, .graphicFrameWithoutTable)] : []
-        case .picture:
-            // Picture 的 a:blip 由 writer 自己配置 relationship；spPr 沒有原樣片段（#14）。
-            return []
+        case .picture(let picture):
+            // Picture 的 a:blip 由 writer 自己配置 relationship，不在掃描範圍；`spPr`、
+            // `p:style` 與填滿模式的原樣片段跟形狀一樣要掃（#14）。
+            return scan(.picture, picture.id, picture.name, picture.geometryDefinition, picture.passthroughFragments)
         }
     }
 
@@ -394,7 +478,7 @@ enum WriteBlockerScan {
     }
 
     /// 核對一段原樣片段寫出後是否合法，回傳其中每一個 relationships 命名空間屬性
-    /// 的名稱（依文件順序）。片段放在與寫出的投影片根節點相同的命名空間環境裡解析
+    /// 的名稱（元素依文件順序，同一個元素的屬性依名稱）。片段放在與寫出的投影片根節點相同的命名空間環境裡解析
     /// （`a`／`r`／`p` 已綁定）——`PptxReader` 讀到的片段都是 self-contained，
     /// 但呼叫端手動指定的片段可以依賴投影片根節點的宣告，寫出後同樣合法；未綁定
     /// 的其他前綴則視為無法解析。
@@ -434,9 +518,14 @@ enum WriteBlockerScan {
             }
             // 同一個屬性名稱只列一次（R3 M-1'：一個表格的 16 個 r:embed 不必逐一列出）。
             var seen = Set<String>()
-            return try document.nodes(forXPath: "//@*")
-                .filter { relationshipNamespaces.contains($0.uri ?? "") }
-                .map { $0.name ?? $0.localName ?? "?" }
+            // 同一個元素的屬性沒有固定順序，各次解析可能不同；排序讓訊息每次都一樣。
+            return try document.nodes(forXPath: "//*[@*]")
+                .flatMap { element in
+                    try element.nodes(forXPath: "@*")
+                        .filter { relationshipNamespaces.contains($0.uri ?? "") }
+                        .map { $0.name ?? $0.localName ?? "?" }
+                        .sorted()
+                }
                 .filter { seen.insert($0).inserted }
         }
     }

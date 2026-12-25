@@ -39,6 +39,45 @@ public struct Picture {
     public var externalImageTarget: String?
     /// `<a:srcRect>` of the picture's `blipFill` (crop); nil when absent.
     public var sourceRect: PictureSourceRect?
+    /// `p:blipFill` 的填滿模式（`EG_FillModeProperties`：`<a:tile>`｜`<a:stretch>`）
+    /// 的原樣 XML，self-contained（見 `RawSlideElement.xml`）。`nil` 表示預設的
+    /// 「拉伸填滿整個框」，寫出 `<a:stretch><a:fillRect/></a:stretch>`，程式建出來的
+    /// 圖片都是這個值。`PptxReader` 只在來源不是預設拉伸時才設定它：`<a:tile>`
+    /// （並排，PsychQuant/pptx-swift#14），或 `fillRect` 帶內縮邊界的 `<a:stretch>`；
+    /// `<a:stretch/>` 與 `<a:stretch><a:fillRect/></a:stretch>` 等價，都讀成 `nil`。
+    /// 要把並排的圖片改回拉伸，設成 `nil`。
+    public var fillModeXML: String?
+    /// `p:spPr` 的 `EG_Geometry`：圖片的裁切形狀（圓形頭像是 `ellipse`，圓角截圖是
+    /// `roundRect` 加調整值，自由裁切是 `<a:custGeom>`）。語意與
+    /// `Shape.geometryDefinition` 完全相同；程式建出來的圖片是 `rect`
+    /// （PsychQuant/pptx-swift#14：以前讀取時丟掉、寫出時一律 `rect`）。
+    public var geometryDefinition: GeometryDefinition
+    /// `geometryDefinition` 的型別化檢視，setter 語意與 `Shape.geometry` 相同。
+    public var geometry: ShapeGeometry {
+        get { geometryDefinition.typedView }
+        set { geometryDefinition = geometryDefinition.replacingTypedView(with: newValue) }
+    }
+    /// 預設幾何的調整值；自訂路徑時為空陣列。唯讀。
+    public var adjustments: [GeometryAdjustment] { geometryDefinition.adjustments }
+    /// `p:spPr` 的填色（`EG_FillProperties`），語意與 `Shape.fill` 相同。這是圖片
+    /// 「框」的底色（透明圖片底下看得到），不是圖片本身；圖片本身在 `p:blipFill`。
+    public var fill: ShapeFill?
+    /// 圖片外框（`<a:ln>`）。讀檔時保留原始 XML，見 `ShapeOutline`。
+    public var outline: ShapeOutline?
+    /// `p:style`（`CT_ShapeStyle`）的原始 XML，self-contained，與 `Shape.styleXML`
+    /// 完全同一個機制與理由（PsychQuant/pptx-swift#11；#14 補上 `Picture`）。
+    public var styleXML: String?
+    /// `CT_ShapeProperties` 裡沒有 typed 對應的子元素（陰影、光暈等
+    /// `<a:effectLst>`／`<a:effectDag>`，`<a:scene3d>`，`<a:sp3d>`，`<a:extLst>`），
+    /// 原樣保存，與 `Shape` 的同名欄位完全同一個機制與理由
+    /// （PsychQuant/pptx-swift#12；#14 補上 `Picture`）。原樣片段若引用
+    /// relationship，`PptxWriter` 會拒絕存檔，見 `Presentation.writeBlockers`。
+    public var effectXML: String?
+    public var scene3dXML: String?
+    public var sp3dXML: String?
+    public var extLstXML: String?
+    /// `p:spPr` 的 `bwMode` 屬性，語意與 `Shape.blackWhiteMode` 相同。
+    public var blackWhiteMode: String?
 
     public init(
         id: Int = 0,
@@ -52,7 +91,18 @@ public struct Picture {
         imageRelationshipId: String = "",
         mediaFileName: String? = nil,
         externalImageTarget: String? = nil,
-        sourceRect: PictureSourceRect? = nil
+        sourceRect: PictureSourceRect? = nil,
+        fillModeXML: String? = nil,
+        geometry: ShapeGeometry = .rect,
+        adjustments: [GeometryAdjustment] = [],
+        fill: ShapeFill? = nil,
+        outline: ShapeOutline? = nil,
+        styleXML: String? = nil,
+        effectXML: String? = nil,
+        scene3dXML: String? = nil,
+        sp3dXML: String? = nil,
+        extLstXML: String? = nil,
+        blackWhiteMode: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -66,6 +116,16 @@ public struct Picture {
         self.mediaFileName = mediaFileName
         self.externalImageTarget = externalImageTarget
         self.sourceRect = sourceRect
+        self.fillModeXML = fillModeXML
+        self.geometryDefinition = .preset(geometry.rawValue, adjustments: adjustments)
+        self.fill = fill
+        self.outline = outline
+        self.styleXML = styleXML
+        self.effectXML = effectXML
+        self.scene3dXML = scene3dXML
+        self.sp3dXML = sp3dXML
+        self.extLstXML = extLstXML
+        self.blackWhiteMode = blackWhiteMode
     }
 }
 

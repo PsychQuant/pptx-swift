@@ -3,7 +3,11 @@ import Foundation
 /// 投影片
 public struct Slide {
     public var elements: [SlideElement]
+    /// The speaker notes as plain text, one line per paragraph; nil or empty
+    /// when the slide has none. Formatting is not modeled.
     public var notes: String?
+    /// Whether the slide is hidden (`show="0"`): skipped when presenting.
+    public var isHidden: Bool = false
     public var transition: SlideTransition?
     public var layoutReference: String?     // slideLayout 的 rId
     public var masterReference: String?     // slideMaster 的 rId
