@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
 ### Added
 
 - `PPTXScript`, a second library product (PsychQuant/macdoc#278). `PresentationScript` writes a presentation out as a `.mpptx.swift` script that carries every part of the package, and `render(script:to:verifyAgainst:overwrite:)` builds the presentation again. The parts come back byte for byte, because they are never read into `PPTXSwift`'s model. Only the names, order and contents of the parts are kept, not how the zip was compressed. A `TextSlot` makes the text of a shape, placeholder, table cell or single paragraph a named parameter of the script; filling it rewrites that text only and keeps the paragraph's properties and the format of its longest run. `PresentationScript.texts(in:)` lists the texts a slot can stand for. Text with a field or an equation cannot be a slot.
