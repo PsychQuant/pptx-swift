@@ -15,6 +15,17 @@ public struct Picture {
     public var flipHorizontal: Bool
     /// 是否沿水平軸垂直翻轉（`a:xfrm` 的 `flipV`）。
     public var flipVertical: Bool
+    /// 位置與大小是投影片自己寫的、從版面配置或母片繼承的，還是查不到。
+    /// 程式建立的元素是 `.explicit`；位置、大小、旋轉或翻轉改成別的值之後也變成 `.explicit`。
+    public var transformSource: TransformSource {
+        transformAsRead?.source(ofCurrent: transform) ?? .explicit
+    }
+    /// 讀檔時沒有自己的 `a:xfrm` 才有值，見 `UnownedTransform`。
+    var transformAsRead: UnownedTransform?
+    var transform: Transform {
+        Transform(position: position, size: size, rotation: rotation,
+                  flipHorizontal: flipHorizontal, flipVertical: flipVertical)
+    }
     public var imageRelationshipId: String    // r:embed 的值
     /// r:embed 所指 media part 的檔名（ppt/media/ 下，例 "image1.png"）；
     /// 讀檔時由投影片 relationships 解析，無法解析時為 nil

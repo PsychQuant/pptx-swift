@@ -1,0 +1,30 @@
+# swift test on macOS: the package needs ImageIO and UniformTypeIdentifiers.
+# Same runner and layout as PsychQuant/macdoc's tests.yml.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift --version
+      - name: Test
+        shell: bash
+        run: swift test 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: Failed tests
+        if: failure()
+        run: grep -nE 'error:|✘|Fatal error|Test Case .* failed' "$RUNNER_TEMP/test.log" | tail -200

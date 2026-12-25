@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A placeholder without its own `a:xfrm` was read as 0,0,0,0 and written back as an explicit 0 × 0 box, so it disappeared from the slide after a save (PsychQuant/pptx-swift#24, PsychQuant/macdoc#291). `PptxReader` now takes the position, size, rotation and flips of such a `p:sp`/`p:pic` from the matching placeholder of the slide's layout, or of its master when the layout leaves it open, and `PptxWriter` writes them out (the layout it generates is blank, so there is nothing left to inherit from). A shape or picture with no transform anywhere is written without an `<a:xfrm>` until it is given one.
+
+### Added
+
+- `Shape.transformSource` / `Picture.transformSource: TransformSource` (read-only): `.explicit` when the slide has its own `a:xfrm` or the element was built or moved in code, `.inherited` when the values come from the layout or master, `.missing` when none of them has any.
+
 ## [0.6.0] - 2026-09-25
 
 ### ⚠️ Source-breaking and behavior changes

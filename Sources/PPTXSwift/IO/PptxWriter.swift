@@ -153,6 +153,22 @@ public struct PptxWriter {
         return attrs
     }
 
+    /// The `<a:xfrm>` of a shape or picture, indented for `p:spPr`; empty for
+    /// one that has none anywhere (`TransformSource.missing`). An inherited
+    /// transform is written out, because the blank layout this writer produces
+    /// has nothing to inherit from.
+    private static func serializeTransform(_ transform: Transform, source: TransformSource) -> String {
+        if source == .missing { return "" }
+        let attributes = xfrmTransformAttributes(
+            rotation: transform.rotation, flipHorizontal: transform.flipHorizontal, flipVertical: transform.flipVertical)
+        return """
+        <a:xfrm\(attributes)>
+                    <a:off x="\(transform.position.x)" y="\(transform.position.y)"/>
+                    <a:ext cx="\(transform.size.width)" cy="\(transform.size.height)"/>
+                  </a:xfrm>
+        """
+    }
+
     /// 建立新的空白簡報
     public static func createNew() -> Presentation {
         var presentation = Presentation()
@@ -555,8 +571,7 @@ public struct PptxWriter {
             textBodyXML = serializeTextBody(textBody)
         }
 
-        let xfrmAttrs = xfrmTransformAttributes(
-            rotation: shape.rotation, flipHorizontal: shape.flipHorizontal, flipVertical: shape.flipVertical)
+        let xfrmXML = serializeTransform(shape.transform, source: shape.transformSource)
         // p:style（PsychQuant/pptx-swift#11）: CT_Shape's sequence places it
         // after spPr, before txBody — self-contained raw XML, spliced
         // verbatim (same pattern as RawSlideElement.xml). `styleXML == nil`
@@ -578,10 +593,7 @@ public struct PptxWriter {
                   <p:nvPr>\(phXML)</p:nvPr>
                 </p:nvSpPr>
                 <p:spPr\(bwModeAttribute(shape.blackWhiteMode))>
-                  <a:xfrm\(xfrmAttrs)>
-                    <a:off x="\(shape.position.x)" y="\(shape.position.y)"/>
-                    <a:ext cx="\(shape.size.width)" cy="\(shape.size.height)"/>
-                  </a:xfrm>
+                  \(xfrmXML)
                   \(geometryXML)
                   \(fillXML)
                   \(lnXML)
@@ -842,8 +854,7 @@ public struct PptxWriter {
         let blipXML = blipAttrs.isEmpty ? "<a:blip/>" : "<a:blip\(blipAttrs)/>"
         // CT_BlipFillProperties order: blip, srcRect, then the fill mode (#2)
         let srcRectXML = try picture.sourceRect.map { try serializeSourceRect($0, pictureId: id) } ?? ""
-        let xfrmAttrs = xfrmTransformAttributes(
-            rotation: picture.rotation, flipHorizontal: picture.flipHorizontal, flipVertical: picture.flipVertical)
+        let xfrmXML = serializeTransform(picture.transform, source: picture.transformSource)
 
         return """
               <p:pic>
@@ -857,10 +868,7 @@ public struct PptxWriter {
                   <a:stretch><a:fillRect/></a:stretch>
                 </p:blipFill>
                 <p:spPr>
-                  <a:xfrm\(xfrmAttrs)>
-                    <a:off x="\(picture.position.x)" y="\(picture.position.y)"/>
-                    <a:ext cx="\(picture.size.width)" cy="\(picture.size.height)"/>
-                  </a:xfrm>
+                  \(xfrmXML)
                   <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
                 </p:spPr>
               </p:pic>

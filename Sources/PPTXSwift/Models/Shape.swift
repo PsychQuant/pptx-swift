@@ -34,6 +34,17 @@ public struct Shape {
     public var flipHorizontal: Bool
     /// 是否沿水平軸垂直翻轉（`a:xfrm` 的 `flipV`）。
     public var flipVertical: Bool
+    /// 位置與大小是投影片自己寫的、從版面配置或母片繼承的，還是查不到。
+    /// 程式建立的元素是 `.explicit`；位置、大小、旋轉或翻轉改成別的值之後也變成 `.explicit`。
+    public var transformSource: TransformSource {
+        transformAsRead?.source(ofCurrent: transform) ?? .explicit
+    }
+    /// 讀檔時沒有自己的 `a:xfrm` 才有值，見 `UnownedTransform`。
+    var transformAsRead: UnownedTransform?
+    var transform: Transform {
+        Transform(position: position, size: size, rotation: rotation,
+                  flipHorizontal: flipHorizontal, flipVertical: flipVertical)
+    }
     /// `EG_FillProperties`。typed 值（`.solid`／`.schemeColor`／`.noFill`／
     /// `.gradient`）只在能完整重現原始 XML 時才由 `PptxReader` 產生，其餘（圖片
     /// 填色、圖樣、系統色、帶色彩變換的顏色……）一律是 `.raw`。typed 與原樣是同一個
