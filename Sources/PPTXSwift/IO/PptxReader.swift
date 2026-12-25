@@ -84,7 +84,9 @@ public struct PptxReader {
         )
 
         /// 關係指到的 part；Target 可以是相對路徑，也可以是從封裝根目錄開始的 `/ppt/…`。
-        func partPath(_ rel: Rel) -> String? { resolvePartPath(target: rel.target, relativeTo: "ppt/presentation.xml") }
+        func partPath(_ rel: Rel) -> String? {
+            existingPartPath(target: rel.target, relativeTo: "ppt/presentation.xml", packageRoot: tempDir)
+        }
 
         // 3. 解析 theme
         if let themePath = presRels.first(where: { $0.isTheme }).flatMap(partPath) {
@@ -124,7 +126,7 @@ public struct PptxReader {
 
             // 解析 notes
             if let notesRel = slideRelationships.first(where: { $0.isNotesSlide }),
-               let notesPath = resolvePartPath(target: notesRel.target, relativeTo: slidePartPath) {
+               let notesPath = existingPartPath(target: notesRel.target, relativeTo: slidePartPath, packageRoot: tempDir) {
                 let notesURL = tempDir.appendingPathComponent(notesPath)
                 if FileManager.default.fileExists(atPath: notesURL.path) {
                     let notesData = try Data(contentsOf: notesURL)
@@ -185,7 +187,7 @@ public struct PptxReader {
     ) -> PlaceholderTransforms? {
         func partPath(_ rels: [Rel], from sourcePath: String, where matches: (Rel) -> Bool) -> String? {
             rels.first { matches($0) && !$0.isExternal }
-                .flatMap { resolvePartPath(target: $0.target, relativeTo: sourcePath) }
+                .flatMap { existingPartPath(target: $0.target, relativeTo: sourcePath, packageRoot: packageRoot) }
         }
         func document(_ path: String) -> XMLDocument? {
             (try? Data(contentsOf: packageRoot.appendingPathComponent(path))).flatMap { try? XMLDocument(data: $0) }
@@ -276,7 +278,8 @@ public struct PptxReader {
     /// really inside the package's `ppt/media`).
     static func resolvedMediaFileName(for rel: Rel, sourcePartPath: String, packageRoot: URL) -> String? {
         guard rel.isImage, !rel.isExternal,
-              let partPath = resolvePartPath(target: rel.target, relativeTo: sourcePartPath) else { return nil }
+              let partPath = existingPartPath(target: rel.target, relativeTo: sourcePartPath, packageRoot: packageRoot)
+        else { return nil }
         let segments = partPath.split(separator: "/")
         guard segments.count == 3, segments[0] == "ppt", segments[1] == "media" else { return nil }
 
@@ -332,10 +335,11 @@ public struct PptxReader {
     /// Resolves a relationship `Target` to a package part name (OPC, ECMA-376
     /// Part 2 §9.3): relative targets resolve against the source part's
     /// directory, a leading `/` means the package root, targets are
-    /// percent-decoded, and `.` / `..` segments are normalised. Returns nil
-    /// for an empty target or one that climbs above the package root.
-    static func resolvePartPath(target: String, relativeTo sourcePartPath: String) -> String? {
-        let decoded = target.removingPercentEncoding ?? target
+    /// percent-decoded unless `decoding` is false, and `.` / `..` segments are
+    /// normalised. Returns nil for an empty target or one that climbs above the
+    /// package root.
+    static func resolvePartPath(target: String, relativeTo sourcePartPath: String, decoding: Bool = true) -> String? {
+        let decoded = decoding ? target.removingPercentEncoding ?? target : target
         guard !decoded.isEmpty else { return nil }
         var segments: [Substring] = decoded.hasPrefix("/")
             ? []
@@ -352,6 +356,16 @@ public struct PptxReader {
             }
         }
         return segments.isEmpty ? nil : segments.joined(separator: "/")
+    }
+
+    /// The file in the package that a relationship `Target` names, or nil when
+    /// there is none. OPC names a zip entry as the target spells it
+    /// (`slide%203.xml`), but some programs write the decoded name
+    /// (`slide 3.xml`), so the target is looked up as written first.
+    static func existingPartPath(target: String, relativeTo sourcePartPath: String, packageRoot: URL) -> String? {
+        [false, true].lazy
+            .compactMap { resolvePartPath(target: target, relativeTo: sourcePartPath, decoding: $0) }
+            .first { FileManager.default.fileExists(atPath: packageRoot.appendingPathComponent($0).path) }
     }
 
     // MARK: - Theme

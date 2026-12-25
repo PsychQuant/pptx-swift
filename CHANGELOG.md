@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Speaker notes were lost on every save: `PptxWriter` wrote no notes pages (PsychQuant/pptx-swift#27). Each slide with `notes` now gets a notes page linked to the slide and to a notes master, one paragraph per line. Only the text is kept, not its formatting.
 - `Slide.notes` is the text of the notes page's body placeholder, one line per paragraph, and nil when that is empty. It used to be all text on the page run together, page number and date included (#27).
-- Slides, slide masters, layouts and the theme are found when `presentation.xml.rels` gives their targets from the package root (`/ppt/slides/slide1.xml`), as some programs write them (#27). Such a file read as an empty presentation, and saving it left it empty.
+- Slides, slide masters, layouts and the theme are found when `presentation.xml.rels` gives their targets from the package root (`/ppt/slides/slide1.xml`), as some programs write them, or when a target is percent-encoded and the zip entry's name is not (#27). Such a slide was not read, and saving the presentation left it out.
 - Slides are read in the order of `p:sldIdLst` instead of by part name, and a slide part the list leaves out is not read (#27).
 - A run that holds only white space is no longer read as an empty run, which joined the words around it; the same goes for elements kept as raw XML (#27).
 - Only pictures that a slide shows are written to `ppt/media/`. A deleted slide's pictures, and those of the source's master and layouts, which were already unreachable, used to stay in the file (#27).

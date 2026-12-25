@@ -266,6 +266,39 @@ struct SlideRoundTripTests {
         #expect(reread.slideMasters.count == expected.slideMasters.count && !reread.slideMasters.isEmpty)
     }
 
+    /// OPC names the zip entry as the target spells it; some programs decode it.
+    @Test(arguments: ["slide%201", "slide 1"]) func `A part with an escaped name is found under either name`(file: String) throws {
+        var pres = Self.presentation([Self.textSlide("one", notes: "n"), Self.textSlide("two")])
+        pres.images = [MediaFile(id: "p.png", fileName: "p.png", data: try GeneratedImage.png(width: 4, height: 4))]
+        pres.slides[0].elements.append(.picture(Picture(
+            id: 3, name: "P", position: Position(x: 0, y: 0), size: Size(width: 914400, height: 914400),
+            imageRelationshipId: "rId9", mediaFileName: "p.png")))
+        try TemporaryPPTX.written(pres) { url in
+            let package = try PackageInspector(url)
+            defer { package.cleanup() }
+            let root = package.root, media = file.replacingOccurrences(of: "slide", with: "p")
+            for (from, to) in [("ppt/slides/slide1.xml", "ppt/slides/\(file).xml"),
+                               ("ppt/slides/_rels/slide1.xml.rels", "ppt/slides/_rels/\(file).xml.rels"),
+                               ("ppt/media/p.png", "ppt/media/\(media).png")] {
+                try FileManager.default.moveItem(at: root.appendingPathComponent(from), to: root.appendingPathComponent(to))
+            }
+            for (part, from, to) in [("ppt/_rels/presentation.xml.rels", "slides/slide1.xml", "slides/slide%201.xml"),
+                                     ("ppt/slides/_rels/\(file).xml.rels", "media/p.png", "media/p%201.png")] {
+                let partURL = root.appendingPathComponent(part)
+                let text = try String(contentsOf: partURL, encoding: .utf8)
+                try #require(text.contains(from))
+                try text.replacingOccurrences(of: from, with: to).write(to: partURL, atomically: true, encoding: .utf8)
+            }
+            let edited = TemporaryPPTX.url("edited")
+            defer { try? FileManager.default.removeItem(at: edited) }
+            try ZipHelper.zip(root, to: edited)
+            let reread = try PptxReader.read(from: edited)
+            #expect(reread.slides.map(\.notes) == ["n", nil])
+            guard case .picture(let picture)? = reread.slides.first?.elements.last else { Issue.record("no picture"); return }
+            #expect(picture.mediaFileName == "\(media).png")
+        }
+    }
+
     // MARK: - Media of deleted slides
 
     @Test func `The picture of a deleted slide is not left in the file`() throws {
