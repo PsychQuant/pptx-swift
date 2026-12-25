@@ -17,19 +17,40 @@ public struct Slide {
     /// pptx-swift 目前不建模播放觸發與時間軸（`p:timing`），`PptxWriter` 遇到這種
     /// 投影片會拒絕寫出（見 PsychQuant/pptx-swift#5），不要默默遺失內容。
     public var containsUnsupportedMedia: Bool
+    /// 這張投影片的原樣片段引用的 relationship，Id 與來源檔相同
+    /// （PsychQuant/pptx-swift#16）。`PptxReader` 讀檔時，把投影片 XML 裡引用到的
+    /// relationship（typed 圖片自己的 `a:blip` 除外，那是 writer 配置的）記在這裡，
+    /// 連同它們指到的 part（`Presentation.preservedParts`）與 media
+    /// （`Presentation.images`）；SmartArt 的資料 part 指名的 drawing relationship，
+    /// 以及舊式 OLE 物件（`p:oleObj spid`）的圖形所在的 VML 繪圖 part 的
+    /// vmlDrawing relationship 也在內——這兩種沒有任何屬性寫出它們的 Id。指向 pptx-swift 會重新產生的 part（另一張投影片、版面配置……）或
+    /// 找不到目標的 relationship 不記錄。
+    ///
+    /// `PptxWriter` 只寫出其中仍被這張投影片的原樣片段引用的項目，並讓自己配的
+    /// Id 避開它們。片段引用的 Id 在這裡找不到（或重複）、或項目指到的 part／media
+    /// 不在簡報裡時，拒絕存檔（見 `Presentation.writeBlockers`）。
+    ///
+    /// 這份表是**每張投影片各自的**：把帶引用的元素搬到另一張投影片或另一份簡報
+    /// 時，呼叫端要把對應的項目（以及 `preservedParts`、`images` 裡的內容）一起
+    /// 帶過去，而且 Id 不能與目的地已有的項目相同。複製整張投影片
+    /// （`Presentation.duplicateSlide`）會連這份表一起複製，兩張投影片引用同一批
+    /// part。
+    public var preservedRelationships: [PreservedRelationship]
 
     public init(
         elements: [SlideElement] = [],
         notes: String? = nil,
         transition: SlideTransition? = nil,
         layoutReference: String? = nil,
-        containsUnsupportedMedia: Bool = false
+        containsUnsupportedMedia: Bool = false,
+        preservedRelationships: [PreservedRelationship] = []
     ) {
         self.elements = elements
         self.notes = notes
         self.transition = transition
         self.layoutReference = layoutReference
         self.containsUnsupportedMedia = containsUnsupportedMedia
+        self.preservedRelationships = preservedRelationships
     }
 
     /// 取得投影片純文字

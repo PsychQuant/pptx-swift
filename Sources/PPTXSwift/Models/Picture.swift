@@ -71,7 +71,8 @@ public struct Picture {
     /// `<a:effectLst>`／`<a:effectDag>`，`<a:scene3d>`，`<a:sp3d>`，`<a:extLst>`），
     /// 原樣保存，與 `Shape` 的同名欄位完全同一個機制與理由
     /// （PsychQuant/pptx-swift#12；#14 補上 `Picture`）。原樣片段若引用
-    /// relationship，`PptxWriter` 會拒絕存檔，見 `Presentation.writeBlockers`。
+    /// relationship，它要在這張投影片的 `Slide.preservedRelationships` 裡才帶得走
+    /// （#16）；帶不走時 `PptxWriter` 拒絕存檔，見 `Presentation.writeBlockers`。
     public var effectXML: String?
     public var scene3dXML: String?
     public var sp3dXML: String?
