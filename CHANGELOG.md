@@ -13,9 +13,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `PPTXScript`, a second library product (PsychQuant/macdoc#278). `PresentationScript` writes a presentation out as a `.mpptx.swift` script that carries every part of the package, and `render(script:to:verifyAgainst:overwrite:)` builds the presentation again. The parts come back byte for byte, because they are never read into `PPTXSwift`'s model. Only the names, order and contents of the parts are kept, not how the zip was compressed. A `TextSlot` makes the text of a shape, placeholder, table cell or single paragraph a named parameter of the script; filling it rewrites that text only and keeps the paragraph's properties and the format of its longest run. `PresentationScript.texts(in:)` lists the texts a slot can stand for. Text with a field or an equation cannot be a slot.
 - `OPCScript`, a third library product: the part of a script that is the same for every OPC document (`PackageParts`, `XMLRangeTree`, the script's form, rendering and comparing). `PPTXScript` is built on it, and it is meant for workbooks in che-excel-mcp as well (PsychQuant/macdoc#244).
 - `Shape.transformSource` / `Picture.transformSource: TransformSource` (read-only): `.explicit` when the slide has its own `a:xfrm` or the element was built or moved in code, `.inherited` when the values come from the layout or master, `.missing` when none of them has any.
+- `Slide.isHidden`: whether the slide is skipped when presenting (`show="0"`), read and written (PsychQuant/pptx-swift#27).
 
 ### Fixed
 
+- Speaker notes were lost on every save: `PptxWriter` wrote no notes pages (PsychQuant/pptx-swift#27). Each slide with `notes` now gets a notes page linked to the slide and to a notes master, one paragraph per line. Only the text is kept, not its formatting.
+- `Slide.notes` is the text of the notes page's body placeholder, one line per paragraph, and nil when that is empty. It used to be all text on the page run together, page number and date included (#27).
+- Slides are read in the order of `p:sldIdLst` instead of by part name, and a slide part the list leaves out is not read (#27).
+- A run that holds only white space is no longer read as an empty run, which joined the words around it; the same goes for elements kept as raw XML (#27).
+- Only pictures that a slide shows are written to `ppt/media/`. A deleted slide's pictures, and those of the source's master and layouts, which were already unreachable, used to stay in the file (#27).
 - A placeholder without its own `a:xfrm` was read as 0,0,0,0 and written back as an explicit 0 × 0 box, so it disappeared from the slide after a save (PsychQuant/pptx-swift#24, PsychQuant/macdoc#291). `PptxReader` now takes the position, size, rotation and flips of such a `p:sp`/`p:pic` from the matching placeholder of the slide's layout, or of its master when the layout leaves it open, and `PptxWriter` writes them out (the layout it generates is blank, so there is nothing left to inherit from). A shape or picture with no transform anywhere is written without an `<a:xfrm>` until it is given one.
 
 ## [0.6.0] - 2026-09-25

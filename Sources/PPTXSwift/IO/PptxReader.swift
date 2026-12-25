@@ -93,9 +93,8 @@ public struct PptxReader {
             }
         }
 
-        // 4. 解析每張投影片
-        let slideRels = presRels.filter { $0.isSlide }
-            .sorted { $0.target.localizedStandardCompare($1.target) == .orderedAscending }
+        // 4. 解析每張投影片（依 p:sldIdLst 的順序，不是檔名的順序）
+        let slideRels = try slidesInPresentationOrder(presRels, presentationXML: presXML)
 
         var placeholderCache: [String: PlaceholderTransforms] = [:]
         for slideRel in slideRels {
@@ -103,7 +102,7 @@ public struct PptxReader {
             guard FileManager.default.fileExists(atPath: slideURL.path) else { continue }
 
             let slideData = try Data(contentsOf: slideURL)
-            let slideXML = try XMLDocument(data: slideData)
+            let slideXML = try XMLDocument(data: BlankText.protected(slideData))
 
             // 投影片的 relationships
             let slideFileName = (slideRel.target as NSString).lastPathComponent
@@ -124,10 +123,12 @@ public struct PptxReader {
 
             // 解析 notes
             if let notesRel = slideRelationships.first(where: { $0.isNotesSlide }) {
-                let notesURL = tempDir.appendingPathComponent("ppt/slides/\(notesRel.target)")
+                let notesPath = resolvePartPath(target: notesRel.target, relativeTo: slidePartPath)
+                    ?? "ppt/slides/\(notesRel.target)"
+                let notesURL = tempDir.appendingPathComponent(notesPath)
                 if FileManager.default.fileExists(atPath: notesURL.path) {
                     let notesData = try Data(contentsOf: notesURL)
-                    let notesXML = try XMLDocument(data: notesData)
+                    let notesXML = try XMLDocument(data: BlankText.protected(notesData))
                     slide.notes = try parseNotes(from: notesXML)
                 }
             }
@@ -210,6 +211,29 @@ public struct PptxReader {
             let cy = Int(sldSz.attribute(forName: "cy")?.stringValue ?? "") ?? 6858000
             presentation.slideSize = SlideSize(width: cx, height: cy)
         }
+    }
+
+    /// The slide relationships in the order the presentation shows them.
+    ///
+    /// The order is `p:sldIdLst`'s, one `p:sldId` per slide. Part names say
+    /// nothing about it: a program can move a slide by changing only this list,
+    /// so `slide2.xml` can be the first slide. A slide part the list leaves
+    /// out is not a slide of the presentation. Only a package without a usable
+    /// list falls back to the order of the part names.
+    private static func slidesInPresentationOrder(_ relationships: [Rel], presentationXML: XMLDocument) throws -> [Rel] {
+        let slides = relationships.filter { $0.isSlide }
+        let listed = try presentationXML.nodes(forXPath: "//*[local-name()='sldIdLst']/*[local-name()='sldId']")
+            .compactMap { node -> Rel? in
+                // `p:sldId` has both `id` (a number) and `r:id`; only the
+                // latter is in the relationships namespace.
+                let attributes = (node as? XMLElement)?.attributes ?? []
+                guard let id = attributes.first(where: {
+                    $0.localName == "id" && WriteBlockerScan.relationshipNamespaces.contains($0.uri ?? "")
+                })?.stringValue else { return nil }
+                return slides.first { $0.id == id }
+            }
+        guard listed.isEmpty else { return listed }
+        return slides.sorted { $0.target.localizedStandardCompare($1.target) == .orderedAscending }
     }
 
     // MARK: - Relationships
@@ -396,6 +420,11 @@ public struct PptxReader {
         from xml: XMLDocument, relationships: [Rel], placeholders: PlaceholderTransforms?
     ) throws -> Slide {
         var slide = Slide()
+
+        // `show` 預設是 true，只有明確寫成 false 才是隱藏的投影片
+        if let show = xml.rootElement()?.attribute(forName: "show")?.stringValue {
+            slide.isHidden = !parseXSDBoolean(show)
+        }
 
         // 解析 shape tree
         if let spTree = try xml.nodes(forXPath: "//*[local-name()='spTree']").first as? XMLElement {
@@ -1103,7 +1132,7 @@ public struct PptxReader {
     /// harmless, valid XML — closes both without trying to enumerate every
     /// place OOXML can spell a namespace dependency.
     static func selfContainedXMLString(for element: XMLElement) -> String {
-        var raw = element.xmlString
+        var raw = BlankText.restored(inXML: element.xmlString)
 
         // Every ancestor's locally-declared namespaces, outermost first so a
         // closer (later) re-declaration of the same prefix overrides it —
@@ -1226,7 +1255,7 @@ public struct PptxReader {
 
         // Text
         if let t = try element.nodes(forXPath: "*[local-name()='t']").first {
-            run.text = t.stringValue ?? ""
+            run.text = BlankText.restored(t.stringValue ?? "")
         }
 
         // Run properties
@@ -1256,9 +1285,45 @@ public struct PptxReader {
 
     // MARK: - Notes
 
-    private static func parseNotes(from xml: XMLDocument) throws -> String {
-        let runs = try xml.nodes(forXPath: "//*[local-name()='txBody']//*[local-name()='t']")
-        return runs.compactMap { $0.stringValue }.joined()
+    /// The speaker notes: the text of the notes page's body placeholder, one
+    /// line per paragraph, a line break (`a:br`) counted as a new line too.
+    /// Nil when it holds no text.
+    ///
+    /// A notes page also carries the slide image and may carry a header, a
+    /// footer, a date and a page number; those are not notes. A page without a
+    /// body placeholder (some producers omit it) gives the text of every shape
+    /// that is not one of them.
+    private static func parseNotes(from xml: XMLDocument) throws -> String? {
+        let pageFurniture: Set<String> = ["sldImg", "hdr", "ftr", "dt", "sldNum"]
+        let shapes = try xml.nodes(forXPath: "//*[local-name()='sp']").compactMap { node -> (type: String?, shape: XMLNode) in
+            let placeholder = try node.nodes(forXPath: "*[local-name()='nvSpPr']/*[local-name()='nvPr']/*[local-name()='ph']")
+                .first as? XMLElement
+            // `type` is optional and defaults to `obj`; nil here means "not a placeholder".
+            return (placeholder.map { $0.attribute(forName: "type")?.stringValue ?? "obj" }, node)
+        }
+        let bodies = shapes.filter { $0.type == "body" }
+        let sources = bodies.isEmpty ? shapes.filter { !pageFurniture.contains($0.type ?? "") } : bodies
+
+        var lines: [String] = []
+        for source in sources {
+            for paragraph in try source.shape.nodes(forXPath: "*[local-name()='txBody']/*[local-name()='p']") {
+                var text = ""
+                for child in paragraph.children ?? [] {
+                    switch child.localName {
+                    case "br":
+                        text += "\n"
+                    case "r", "fld":
+                        for t in try child.nodes(forXPath: "*[local-name()='t']") {
+                            text += BlankText.restored(t.stringValue ?? "")
+                        }
+                    default:
+                        break
+                    }
+                }
+                lines.append(text)
+            }
+        }
+        return lines.allSatisfy(\.isEmpty) ? nil : lines.joined(separator: "\n")
     }
 
     // MARK: - Transition

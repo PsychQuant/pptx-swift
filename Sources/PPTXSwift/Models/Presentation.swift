@@ -82,6 +82,24 @@ public struct Presentation {
         return images.first { $0.fileName == name }
     }
 
+    /// `images` that a picture on a slide shows, group members included, in
+    /// the order of `images`. `PptxWriter` writes only these: the rest belong
+    /// to deleted slides or pictures, or to the source's own master and
+    /// layouts, which it does not write.
+    var imagesInUse: [MediaFile] {
+        func names(in elements: [SlideElement]) -> [String] {
+            elements.flatMap { element -> [String] in
+                switch element {
+                case .picture(let picture): return [picture.mediaFileName].compactMap { $0 }
+                case .group(let group): return names(in: group.elements)
+                case .shape, .graphicFrame, .connector, .raw: return []
+                }
+            }
+        }
+        let used = Set(slides.flatMap { names(in: $0.elements) })
+        return images.filter { used.contains($0.fileName) }
+    }
+
     // MARK: - Info
 
     public struct Info {
