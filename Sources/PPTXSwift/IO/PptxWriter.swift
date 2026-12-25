@@ -64,7 +64,8 @@ public struct PptxWriter {
     ///   `Presentation.writeBlockers` entry's description: a slide with
     ///   embedded or linked media or a transition sound (#5); passthrough XML
     ///   — a `.raw` element (#9) or a raw `spPr`／`grpSpPr`／`p:style`
-    ///   fragment (#12 review C1) — that references a relationship; a raw
+    ///   fragment (#12 review C1; a picture's own, and its `p:blipFill` fill
+    ///   mode, since #14) — that references a relationship; a raw
     ///   fragment that does not parse; a preset geometry whose `prst` is a
     ///   `ShapeGeometry` sentinel. See `WriteBlocker` for why each is refused.
     ///
@@ -884,9 +885,24 @@ public struct PptxWriter {
         if let embedId { blipAttrs += " r:embed=\"\(embedId)\"" }
         if let linkId { blipAttrs += " r:link=\"\(linkId)\"" }
         let blipXML = blipAttrs.isEmpty ? "<a:blip/>" : "<a:blip\(blipAttrs)/>"
-        // CT_BlipFillProperties order: blip, srcRect, then the fill mode (#2)
+        // CT_BlipFillProperties order: blip, srcRect, then the fill mode (#2).
+        // The fill mode is the default stretch unless the source had a tile
+        // or a non-default stretch, kept verbatim (#14).
         let srcRectXML = try picture.sourceRect.map { try serializeSourceRect($0, pictureId: id) } ?? ""
         let xfrmXML = serializeTransform(picture.transform, source: picture.transformSource)
+        let fillModeXML = picture.fillModeXML ?? "<a:stretch><a:fillRect/></a:stretch>"
+        // `p:spPr`（PsychQuant/pptx-swift#14）：與 `serializeShape` 相同的
+        // `CT_ShapeProperties` 順序（幾何、填色、`ln`、效果、scene3d、sp3d、extLst），
+        // 用同一組 helper。幾何以外的每一段只在有值時才多寫一行，`p:style` 也是，
+        // 所以程式建出來的圖片（`rect`、其餘皆 nil）寫出的 `p:pic` 與以前逐字相同。
+        let geometryXML = serializeGeometry(picture.geometryDefinition)
+        let spPrExtrasXML = [
+            try serializeFill(picture.fill, elementId: id),
+            try picture.outline.map(serializeLine) ?? "",
+            picture.effectXML ?? "", picture.scene3dXML ?? "", picture.sp3dXML ?? "", picture.extLstXML ?? "",
+        ].filter { !$0.isEmpty }.map { "\n          \($0)" }.joined()
+        // CT_Picture's sequence: nvPicPr, blipFill, spPr, style?, extLst?
+        let styleXML = picture.styleXML.map { "\n        \($0)" } ?? ""
 
         return """
               <p:pic>
@@ -897,12 +913,12 @@ public struct PptxWriter {
                 </p:nvPicPr>
                 <p:blipFill>
                   \(blipXML)\(srcRectXML)
-                  <a:stretch><a:fillRect/></a:stretch>
+                  \(fillModeXML)
                 </p:blipFill>
-                <p:spPr>
+                <p:spPr\(bwModeAttribute(picture.blackWhiteMode))>
                   \(xfrmXML)
-                  <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-                </p:spPr>
+                  \(geometryXML)\(spPrExtrasXML)
+                </p:spPr>\(styleXML)
               </p:pic>
 
         """
