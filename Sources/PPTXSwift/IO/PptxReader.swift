@@ -97,6 +97,7 @@ public struct PptxReader {
         let slideRels = presRels.filter { $0.isSlide }
             .sorted { $0.target.localizedStandardCompare($1.target) == .orderedAscending }
 
+        var placeholderCache: [String: PlaceholderTransforms] = [:]
         for slideRel in slideRels {
             let slideURL = tempDir.appendingPathComponent("ppt/\(slideRel.target)")
             guard FileManager.default.fileExists(atPath: slideURL.path) else { continue }
@@ -115,7 +116,11 @@ public struct PptxReader {
                 return rel
             }
 
-            var slide = try parseSlide(from: slideXML, relationships: slideRelationships)
+            var slide = try parseSlide(
+                from: slideXML, relationships: slideRelationships,
+                placeholders: placeholderTransforms(
+                    forSlideAt: slidePartPath, relationships: slideRelationships, packageRoot: tempDir,
+                    cache: &placeholderCache))
 
             // 解析 notes
             if let notesRel = slideRelationships.first(where: { $0.isNotesSlide }) {
@@ -166,6 +171,32 @@ public struct PptxReader {
         }
 
         return presentation
+    }
+
+    /// What the slide's placeholders inherit, read from the layout the slide
+    /// points at and the master that layout points at. A missing or unreadable
+    /// layout or master contributes nothing. `cache` is keyed by layout part.
+    private static func placeholderTransforms(
+        forSlideAt slidePartPath: String, relationships: [Rel], packageRoot: URL,
+        cache: inout [String: PlaceholderTransforms]
+    ) -> PlaceholderTransforms? {
+        func partPath(_ rels: [Rel], from sourcePath: String, where matches: (Rel) -> Bool) -> String? {
+            rels.first { matches($0) && !$0.isExternal }
+                .flatMap { resolvePartPath(target: $0.target, relativeTo: sourcePath) }
+        }
+        func document(_ path: String) -> XMLDocument? {
+            (try? Data(contentsOf: packageRoot.appendingPathComponent(path))).flatMap { try? XMLDocument(data: $0) }
+        }
+        guard let layoutPath = partPath(relationships, from: slidePartPath, where: \.isSlideLayout) else { return nil }
+        if let cached = cache[layoutPath] { return cached }
+
+        let layoutName = layoutPath as NSString
+        let relsPath = "\(layoutName.deletingLastPathComponent)/_rels/\(layoutName.lastPathComponent).rels"
+        let layoutRels = (try? parseRelationships(from: packageRoot.appendingPathComponent(relsPath))) ?? []
+        let masterPath = partPath(layoutRels, from: layoutPath, where: \.isSlideMaster)
+        let transforms = PlaceholderTransforms(layout: document(layoutPath), master: masterPath.flatMap(document))
+        cache[layoutPath] = transforms
+        return transforms
     }
 
     // MARK: - Presentation XML
@@ -361,12 +392,14 @@ public struct PptxReader {
 
     // MARK: - Slide
 
-    private static func parseSlide(from xml: XMLDocument, relationships: [Rel]) throws -> Slide {
+    private static func parseSlide(
+        from xml: XMLDocument, relationships: [Rel], placeholders: PlaceholderTransforms?
+    ) throws -> Slide {
         var slide = Slide()
 
         // 解析 shape tree
         if let spTree = try xml.nodes(forXPath: "//*[local-name()='spTree']").first as? XMLElement {
-            slide.elements = try parseShapeTree(spTree, relationships: relationships)
+            slide.elements = try parseShapeTree(spTree, relationships: relationships, placeholders: placeholders)
         }
 
         // 解析 transition
@@ -412,7 +445,9 @@ public struct PptxReader {
 
     // MARK: - Shape Tree
 
-    private static func parseShapeTree(_ spTree: XMLElement, relationships: [Rel]) throws -> [SlideElement] {
+    private static func parseShapeTree(
+        _ spTree: XMLElement, relationships: [Rel], placeholders: PlaceholderTransforms?
+    ) throws -> [SlideElement] {
         var elements: [SlideElement] = []
 
         for child in spTree.children ?? [] {
@@ -421,10 +456,10 @@ public struct PptxReader {
 
             switch localName {
             case "sp":
-                let shape = try parseShape(element)
+                let shape = try parseShape(element, placeholders: placeholders)
                 elements.append(.shape(shape))
             case "pic":
-                let picture = try parsePicture(element, relationships: relationships)
+                let picture = try parsePicture(element, relationships: relationships, placeholders: placeholders)
                 elements.append(.picture(picture))
             case "graphicFrame":
                 elements.append(try parseGraphicFrameElement(element))
@@ -453,7 +488,7 @@ public struct PptxReader {
 
     // MARK: - Shape
 
-    private static func parseShape(_ element: XMLElement) throws -> Shape {
+    private static func parseShape(_ element: XMLElement, placeholders: PlaceholderTransforms? = nil) throws -> Shape {
         var shape = Shape()
 
         // Non-visual properties
@@ -478,6 +513,15 @@ public struct PptxReader {
                                blackWhiteMode: &shape.blackWhiteMode)
         }
 
+        if let unowned = unownedTransform(of: element, placeholders: placeholders) {
+            shape.position = unowned.transform.position
+            shape.size = unowned.transform.size
+            shape.rotation = unowned.transform.rotation
+            shape.flipHorizontal = unowned.transform.flipHorizontal
+            shape.flipVertical = unowned.transform.flipVertical
+            shape.transformAsRead = unowned
+        }
+
         // Theme style reference (p:style — PsychQuant/pptx-swift#11), kept
         // verbatim; see `Shape.styleXML`'s doc comment for why.
         if let style = try element.nodes(forXPath: "./*[local-name()='style']").first as? XMLElement {
@@ -494,7 +538,9 @@ public struct PptxReader {
 
     // MARK: - Picture
 
-    private static func parsePicture(_ element: XMLElement, relationships: [Rel]) throws -> Picture {
+    private static func parsePicture(
+        _ element: XMLElement, relationships: [Rel], placeholders: PlaceholderTransforms? = nil
+    ) throws -> Picture {
         var picture = Picture()
 
         if let cNvPr = try element.nodes(forXPath: ".//*[local-name()='cNvPr']").first as? XMLElement {
@@ -550,6 +596,14 @@ public struct PptxReader {
                                effectXML: &effectXML, scene3dXML: &scene3dXML,
                                sp3dXML: &sp3dXML, extLstXML: &extLstXML,
                                blackWhiteMode: &blackWhiteMode)
+        }
+        if let unowned = unownedTransform(of: element, placeholders: placeholders) {
+            picture.position = unowned.transform.position
+            picture.size = unowned.transform.size
+            picture.rotation = unowned.transform.rotation
+            picture.flipHorizontal = unowned.transform.flipHorizontal
+            picture.flipVertical = unowned.transform.flipVertical
+            picture.transformAsRead = unowned
         }
 
         return picture
@@ -790,21 +844,12 @@ public struct PptxReader {
 
         // Position and size
         if let xfrm = try? spPr.nodes(forXPath: "*[local-name()='xfrm']").first as? XMLElement {
-            if let off = try? xfrm.nodes(forXPath: "*[local-name()='off']").first as? XMLElement {
-                position.x = Int(off.attribute(forName: "x")?.stringValue ?? "0") ?? 0
-                position.y = Int(off.attribute(forName: "y")?.stringValue ?? "0") ?? 0
-            }
-            if let ext = try? xfrm.nodes(forXPath: "*[local-name()='ext']").first as? XMLElement {
-                size.width = Int(ext.attribute(forName: "cx")?.stringValue ?? "0") ?? 0
-                size.height = Int(ext.attribute(forName: "cy")?.stringValue ?? "0") ?? 0
-            }
-            // rot／flipH／flipV (ECMA-376 Part 1 §20.1.7.6, CT_Transform2D):
-            // attributes of the xfrm element itself, not child elements.
-            // `rot` is accepted as-is (ST_Angle is an unrestricted xsd:int);
-            // out-of-canonical-range values are only normalized on write.
-            rotation = Int(xfrm.attribute(forName: "rot")?.stringValue ?? "0") ?? 0
-            flipHorizontal = parseXSDBoolean(xfrm.attribute(forName: "flipH")?.stringValue)
-            flipVertical = parseXSDBoolean(xfrm.attribute(forName: "flipV")?.stringValue)
+            let transform = parseTransform(xfrm)
+            position = transform.position
+            size = transform.size
+            rotation = transform.rotation
+            flipHorizontal = transform.flipHorizontal
+            flipVertical = transform.flipVertical
         }
 
         // Geometry — EG_Geometry: prstGeom | custGeom (schema choice).
@@ -838,6 +883,41 @@ public struct PptxReader {
         if let el = try? spPr.nodes(forXPath: "*[local-name()='extLst']").first as? XMLElement {
             extLstXML = selfContainedXMLString(for: el)
         }
+    }
+
+    /// An `a:xfrm` (`CT_Transform2D`) as model values.
+    private static func parseTransform(_ xfrm: XMLElement) -> Transform {
+        var transform = Transform()
+        if let off = try? xfrm.nodes(forXPath: "*[local-name()='off']").first as? XMLElement {
+            transform.position.x = Int(off.attribute(forName: "x")?.stringValue ?? "0") ?? 0
+            transform.position.y = Int(off.attribute(forName: "y")?.stringValue ?? "0") ?? 0
+        }
+        if let ext = try? xfrm.nodes(forXPath: "*[local-name()='ext']").first as? XMLElement {
+            transform.size.width = Int(ext.attribute(forName: "cx")?.stringValue ?? "0") ?? 0
+            transform.size.height = Int(ext.attribute(forName: "cy")?.stringValue ?? "0") ?? 0
+        }
+        // rot／flipH／flipV (ECMA-376 Part 1 §20.1.7.6, CT_Transform2D):
+        // attributes of the xfrm element itself, not child elements.
+        // `rot` is accepted as-is (ST_Angle is an unrestricted xsd:int);
+        // out-of-canonical-range values are only normalized on write.
+        transform.rotation = Int(xfrm.attribute(forName: "rot")?.stringValue ?? "0") ?? 0
+        transform.flipHorizontal = parseXSDBoolean(xfrm.attribute(forName: "flipH")?.stringValue)
+        transform.flipVertical = parseXSDBoolean(xfrm.attribute(forName: "flipV")?.stringValue)
+        return transform
+    }
+
+    /// The transform of a `p:sp`／`p:pic` that has no `a:xfrm` of its own: what
+    /// its placeholder inherits (`PlaceholderTransforms`), or zeros marked
+    /// `.missing`. Nil for an element that has one.
+    private static func unownedTransform(
+        of element: XMLElement, placeholders: PlaceholderTransforms?
+    ) -> UnownedTransform? {
+        let own = (try? element.nodes(forXPath: "./*[local-name()='spPr']/*[local-name()='xfrm']"))?.first
+        guard own == nil else { return nil }
+        guard let inherited = placeholders?.inheritedTransform(for: element) else {
+            return UnownedTransform(source: .missing, transform: Transform())
+        }
+        return UnownedTransform(source: .inherited, transform: parseTransform(inherited))
     }
 
     /// `a:prstGeom/a:avLst/a:gd`（`CT_GeomGuide`：`name`、`fmla`）。缺任一屬性的
