@@ -38,7 +38,8 @@ struct PlaceholderTransforms {
 
     /// The `a:xfrm` that applies to `element`, a slide's `p:sp`／`p:pic` with
     /// none of its own, or nil when it is not a placeholder or neither the
-    /// layout nor the master positions it.
+    /// layout nor the master positions it. A placeholder the layout has no
+    /// counterpart for inherits nothing, whatever the master holds.
     ///
     /// The layout's placeholder is the one with the same `idx`, or failing that
     /// the only one of the same type; the master's is the one of the same family.

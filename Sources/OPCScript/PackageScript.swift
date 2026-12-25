@@ -79,7 +79,15 @@ public struct PackageScript<Format: ScriptFormat> {
     }
 
     /// The package with every slot set to its value.
-    public func filled() throws -> PackageParts { try Format.fill(self) }
+    public func filled() throws -> PackageParts {
+        try checkValues()
+        return try Format.fill(self)
+    }
+
+    /// Refuses a value whose name no slot has, and a slot whose value was taken away.
+    func checkValues() throws {
+        if let name = Set(values.keys).symmetricDifference(slotNames).min() { throw Failure.valueWithoutSlot(name) }
+    }
 
     /// Runs `body`, adding the slot's name to the reason it throws.
     public static func naming<Result>(_ name: String, _ body: () throws -> Result) throws -> Result {
@@ -121,6 +129,8 @@ public enum PackageScriptError<SlotReason: Error & Equatable & Sendable>: Error,
     /// A text the script expects is not in the document.
     case expectedTextMissing(String)
     case slot(name: String, reason: SlotReason)
+    /// A value set for a name that is no slot, or a slot left without a value.
+    case valueWithoutSlot(String)
     case script(line: Int, reason: ScriptReason)
     case outputExists(String)
     case outputNotAFile(String)
@@ -134,6 +144,7 @@ public enum PackageScriptError<SlotReason: Error & Equatable & Sendable>: Error,
         case .wrongDocument(let path): return "not the kind of document expected: \(path)"
         case .expectedTextMissing(let text): return "the document does not contain \"\(text)\""
         case let .slot(name, reason): return "slot \(name): \(reason)"
+        case .valueWithoutSlot(let name): return "no slot and value go together under the name \(name)"
         case let .script(line, reason): return "line \(line): \(reason)"
         case .outputExists(let path): return "the output exists: \(path)"
         case .outputNotAFile(let path): return "the output is not a regular file: \(path)"

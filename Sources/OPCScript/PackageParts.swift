@@ -9,6 +9,8 @@ public enum PackageReason: Error, Equatable, Sendable {
     case unsafeName(String)
     case link(String)
     case tooLarge
+    /// The file lists more parts than can be read: it is damaged or encrypted.
+    case unreadableParts(read: Int, listed: Int)
 }
 
 /// The parts of an OPC package in the order the file stores them, as raw bytes.
@@ -44,8 +46,12 @@ public struct PackageParts: Equatable, Sendable {
         } catch {
             throw PackageReason.notAZip
         }
+        // The archive stops without a word at an entry it cannot read.
+        guard let listed = try Self.listedEntryCount(of: url) else { throw PackageReason.notAZip }
+        let entries = Array(archive)
+        guard entries.count == listed else { throw PackageReason.unreadableParts(read: entries.count, listed: listed) }
         var total = 0
-        for entry in archive where entry.type != .directory {
+        for entry in entries where entry.type != .directory {
             guard entry.type == .file else {
                 throw PackageReason.link(entry.path)
             }
@@ -67,6 +73,22 @@ public struct PackageParts: Equatable, Sendable {
                 throw reason
             }
         }
+    }
+
+    /// How many entries the end of the zip's central directory states.
+    private static func listedEntryCount(of url: URL) throws -> Int? {
+        let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+        func number(at position: Int, _ size: Int) -> Int? {
+            guard position >= 0, position <= bytes.count - size else { return nil }
+            return Int(exactly: (0..<size).reversed().reduce(UInt64(0)) { $0 << 8 | UInt64(bytes[bytes.startIndex + position + $1]) })
+        }
+        // It is the last record, followed by a comment of at most 65,535 bytes.
+        let last = bytes.count - 22
+        guard last >= 0, let end = stride(from: last, through: max(0, last - 0xFFFF), by: -1).first(where: { number(at: $0, 4) == 0x0605_4B50 }),
+              let count = number(at: end + 10, 2) else { return nil }
+        // Zip64 keeps the number in a record that a locator just before points to.
+        guard number(at: end - 20, 4) == 0x0706_4B50, let record = number(at: end - 12, 8), number(at: record, 4) == 0x0606_4B50 else { return count }
+        return number(at: record + 32, 8)
     }
 
     public subscript(path: String) -> Data? {
@@ -91,7 +113,8 @@ public struct PackageParts: Equatable, Sendable {
         return nil
     }
 
-    /// The names of the parts that are not the same in both, sorted.
+    /// The names of the parts that are not the same in both, sorted. The order
+    /// the parts are stored in means nothing in a package and does not count.
     public func differences(from other: PackageParts) -> [String] {
         Set(index.keys).union(other.index.keys).filter { self[$0] != other[$0] }.sorted()
     }

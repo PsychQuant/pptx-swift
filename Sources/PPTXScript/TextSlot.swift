@@ -9,18 +9,6 @@ public struct TextSlot: Equatable, Sendable {
         self.name = name
         self.anchor = anchor
     }
-
-    /// Parses `<name>=<anchor>`; see `TextAnchor.init(_:)`.
-    public init(_ text: String) throws {
-        guard let split = text.firstIndex(of: "=") else {
-            throw PresentationScriptError.slot(name: text, reason: .invalidAnchor(""))
-        }
-        let name = String(text[..<split]), anchor = String(text[text.index(after: split)...])
-        guard let parsed = TextAnchor(anchor) else {
-            throw PresentationScriptError.slot(name: name, reason: .invalidAnchor(anchor))
-        }
-        self.init(name: name, anchor: parsed)
-    }
 }
 
 /// Which text of a presentation is meant, as a person names it.
@@ -56,45 +44,9 @@ public struct TextAnchor: Equatable, Sendable {
         self.cell = cell
         self.paragraph = paragraph
     }
-
-    /// Parses `<slide>:id=<n>`, `<slide>:name=<name>` or `<slide>:ph=<idx>`,
-    /// followed by `:cell=<row>,<column>` for a table and `:p=<n>` for one
-    /// paragraph.
-    public init?(_ text: String) {
-        func number(_ text: Substring) -> Int? { Int(text).flatMap { $0 > 0 ? $0 : nil } }
-        guard let colon = text.firstIndex(of: ":"), let slide = number(text[..<colon]) else { return nil }
-        var rest = text[text.index(after: colon)...]
-        // From the end, because a name may hold a colon.
-        func suffix(_ key: String) -> Substring? {
-            guard let range = rest.range(of: key, options: .backwards),
-                  rest[range.upperBound...].allSatisfy({ $0.isNumber || $0 == "," }) else { return nil }
-            defer { rest = rest[..<range.lowerBound] }
-            return rest[range.upperBound...]
-        }
-        var paragraph: Int?
-        if let value = suffix(":p=") {
-            guard let parsed = number(value) else { return nil }
-            paragraph = parsed
-        }
-        var cell: Cell?
-        if let value = suffix(":cell=") {
-            let parts = value.split(separator: ",", omittingEmptySubsequences: false).compactMap(number)
-            guard parts.count == 2 else { return nil }
-            cell = Cell(row: parts[0], column: parts[1])
-        }
-        guard let equals = rest.firstIndex(of: "=") else { return nil }
-        let value = String(rest[rest.index(after: equals)...])
-        guard !value.isEmpty else { return nil }
-        switch rest[..<equals] {
-        case "id": self.init(slide: slide, shape: .id(value), cell: cell, paragraph: paragraph)
-        case "name": self.init(slide: slide, shape: .name(value), cell: cell, paragraph: paragraph)
-        case "ph": self.init(slide: slide, shape: .placeholder(value), cell: cell, paragraph: paragraph)
-        default: return nil
-        }
-    }
 }
 
-/// Text a slot can stand for, as `PresentationScript.texts(in:)` lists it.
+/// The text of a shape or table cell, as `PresentationScript.texts(in:)` lists it.
 public struct SlideText: Codable, Equatable, Sendable {
     /// 1-based, in the order the slides are shown.
     public let slide: Int

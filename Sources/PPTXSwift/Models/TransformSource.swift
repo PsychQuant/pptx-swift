@@ -9,7 +9,9 @@ public enum TransformSource: Equatable, Sendable {
     /// 投影片沒有 `a:xfrm`；`position`、`size`、`rotation` 與翻轉是版面配置
     /// 或母片上對應佔位框的值。
     case inherited
-    /// 投影片沒有 `a:xfrm`，版面配置與母片上也查不到；`position` 與 `size`
+    /// 投影片沒有 `a:xfrm`，也查不到要沿用的位置：版面配置沒有對應的佔位框
+    /// （這時不再查母片），或有對應的框但它與母片都沒寫位置；群組裡的佔位框
+    /// 不查，也是這個值。`position` 與 `size`
     /// 維持 0，`PptxWriter` 不寫 `a:xfrm`，不會憑空寫出一個 0 × 0 的框。
     /// 要給它位置時四個值一起設定（`setGeometry`）。
     case missing

@@ -47,6 +47,7 @@ extension PackageScript {
 
     /// The script's text; the same script always gives the same text.
     public func source() throws -> String {
+        try checkValues()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         func directive(_ name: String, _ value: some Encodable) throws -> String {
@@ -119,7 +120,11 @@ extension PackageScript {
                 guard let text = try? decoder.decode(String.self, from: body) else { throw reader.failure(.malformedDirective) }
                 expected.append(text)
             case "slot":
-                guard let target = try? decoder.decode(Format.Target.self, from: body) else { throw reader.failure(.malformedDirective) }
+                // A key the target does not have is a misspelled one, which decoding would pass over.
+                guard let target = try? decoder.decode(Format.Target.self, from: body),
+                      let written = try? JSONSerialization.jsonObject(with: body) as? NSDictionary,
+                      let known = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(target)) as? NSDictionary,
+                      written == known else { throw reader.failure(.malformedDirective) }
                 guard parameters.contains(target.name), !slotNames.contains(target.name) else {
                     throw reader.failure(.unboundSlot(target.name))
                 }

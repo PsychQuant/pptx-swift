@@ -8,13 +8,11 @@ public typealias PresentationScriptError = PackageScriptError<TextSlotReason>
 public enum TextSlotReason: Error, Equatable, Sendable {
     case invalidName
     case duplicateName
-    /// Text that is not `<slide>:<shape>[:cell=…][:p=…]`.
-    case invalidAnchor(String)
     case noSuchSlide(number: Int, count: Int)
+    /// No text shape or table is named so; a picture or a connector is neither.
     case noSuchShape
     case ambiguousShape(count: Int)
-    /// The shape has no text frame: a picture, a connector, or a table
-    /// without `cell`.
+    /// The shape has no text frame, or it is a table and the anchor names no cell.
     case noText
     case noSuchCell
     /// The cell is covered by a merged one and does not show.

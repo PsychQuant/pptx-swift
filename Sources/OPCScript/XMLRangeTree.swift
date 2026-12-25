@@ -25,8 +25,8 @@ public struct XMLRangeTree {
         public fileprivate(set) var range: Range<Int>
         /// Between the tags; empty for `<x/>`.
         public fileprivate(set) var content: Range<Int>
-        /// The namespace of each prefix in force here.
-        fileprivate let bindings: [String: String]
+        /// The namespace of each prefix in force here; "" is the default one.
+        public let bindings: [String: String]
 
         fileprivate init(namespace: String, localName: String, qualifiedName: String, attributes: [String: String],
                          range: Range<Int>, content: Range<Int>, bindings: [String: String]) {
@@ -267,6 +267,11 @@ public struct XMLRangeTree {
             guard parts.count <= 2, let local = parts.last, !local.isEmpty,
                   let namespace = parts.count == 2 ? bindings[parts[0]] : bindings["", default: ""] else {
                 throw Malformed(offset: start)
+            }
+            // An attribute whose prefix nothing declares makes the part unreadable.
+            for key in attributes.keys where key != "xmlns" && !key.hasPrefix("xmlns:") {
+                let parts = key.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+                guard parts.count == 1 || (parts.count == 2 && !parts[1].isEmpty && bindings[parts[0]] != nil) else { throw Malformed(offset: start) }
             }
             let element = Element(namespace: namespace, localName: local, qualifiedName: qualified, attributes: attributes,
                                   range: start..<position, content: position..<position, bindings: bindings)

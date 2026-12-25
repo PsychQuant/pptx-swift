@@ -65,9 +65,9 @@ struct PresentationScriptTests {
     }
 
     /// The slide's XML after giving `slots` new values, through a script on disk.
-    static func fill(_ slots: [(anchor: String, value: String)]) throws -> String {
+    static func fill(_ slots: [(anchor: TextAnchor, value: String)]) throws -> String {
         let input = try presentation(), script = file(".mpptx.swift"), output = file(".pptx")
-        var parsed = try PresentationScript(presentation: input, slots: slots.enumerated().map { try TextSlot("s\($0)=\($1.anchor)") })
+        var parsed = try PresentationScript(presentation: input, slots: slots.enumerated().map { TextSlot(name: "s\($0)", anchor: $1.anchor) })
         for (index, slot) in slots.enumerated() { parsed.values["s\(index)"] = slot.value }
         try Data(parsed.source().utf8).write(to: script)
         let result = try PresentationScript.render(script: script, to: output)
@@ -78,13 +78,21 @@ struct PresentationScriptTests {
         return String(decoding: try #require(after["ppt/slides/slide2.xml"]), as: UTF8.self)
     }
 
-    static let everyAnchor = ["1:name=Title 1", "1:ph=1:p=1", "1:name=List: main:p=2", "1:id=4", "1:id=6", "1:id=8:cell=1,1", "2:id=2"]
+    static let everyAnchor: [TextAnchor] = [
+        .init(slide: 1, shape: .name("Title 1")),
+        .init(slide: 1, shape: .placeholder("1"), paragraph: 1),
+        .init(slide: 1, shape: .name("List: main"), paragraph: 2),
+        .init(slide: 1, shape: .id("4")),
+        .init(slide: 1, shape: .id("6")),
+        .init(slide: 1, shape: .id("8"), cell: .init(row: 1, column: 1)),
+        .init(slide: 2, shape: .id("2")),
+    ]
 
     @Test("a script run unchanged gives every part back")
     func unchanged() throws {
         let input = try Self.presentation()
         for slots in [[], Self.everyAnchor] {
-            let script = try PresentationScript(presentation: input, slots: slots.enumerated().map { try TextSlot("s\($0)=\($1)") })
+            let script = try PresentationScript(presentation: input, slots: slots.enumerated().map { TextSlot(name: "s\($0)", anchor: $1) })
             #expect(try PresentationScript(source: script.source()) == script)
             let file = Self.file(".mpptx.swift"), output = Self.file(".pptx")
             // A file saved with CRLF line ends reads the same.
@@ -110,53 +118,60 @@ struct PresentationScriptTests {
 
     @Test("a new value keeps the paragraph's properties and the longest run's format")
     func fills() throws {
-        #expect(try Self.fill([("1:ph=0", "1 <\u{338} 2 & \"三\"")])
+        #expect(try Self.fill([(.init(slide: 1, shape: .placeholder("0")), "1 <\u{338} 2 & \"三\"")])
             == Self.slide(Self.shapes.replacingFirst("A &amp; B", with: "1 &lt;\u{338} 2 &amp; \"三\"")))
         let long = "<a:rPr sz=\"1400\"><a:latin typeface=\"X\"/></a:rPr>"
-        #expect(try Self.fill([("1:id=3:p=1", "new\u{B}line")]) == Self.slide(Self.shapes.replacingFirst(
+        #expect(try Self.fill([(.init(slide: 1, shape: .id("3"), paragraph: 1), "new\u{B}line")]) == Self.slide(Self.shapes.replacingFirst(
             Self.list.prefix(upTo: Self.list.range(of: "<a:p><a:r><a:t>second")!.lowerBound),
             with: "<a:p><a:pPr lvl=\"1\"/><a:r>\(long)<a:t>new</a:t></a:r><a:br>\(long)</a:br><a:r>\(long)<a:t>line</a:t></a:r></a:p>")))
     }
 
     @Test("an empty text takes the format it is waiting with, and an emptied one keeps its own")
     func empties() throws {
-        #expect(try Self.fill([("1:id=4", "填")]).contains(
+        #expect(try Self.fill([(.init(slide: 1, shape: .id("4")), "填")]).contains(
             "<a:p><a:r><a:rPr lang=\"zh-TW\" sz=\"1200\"><a:ea typeface=\"Y\"/></a:rPr><a:t>填</a:t></a:r><a:endParaRPr lang=\"zh-TW\" sz=\"1200\">"))
-        #expect(try Self.fill([("1:ph=0", "")]).contains("<a:p><a:pPr algn=\"ctr\"/><a:endParaRPr lang=\"en-US\" sz=\"2800\"/></a:p>"))
+        #expect(try Self.fill([(.init(slide: 1, shape: .placeholder("0")), "")]).contains("<a:p><a:pPr algn=\"ctr\"/><a:endParaRPr lang=\"en-US\" sz=\"2800\"/></a:p>"))
     }
 
     @Test("more lines repeat the last paragraph, fewer remove the ones left over")
     func paragraphs() throws {
         let second = "<a:p><a:r><a:t>second</a:t></a:r><a:br/><a:r><a:t>line</a:t></a:r></a:p>"
-        #expect(try Self.fill([("1:id=3", "Together\nsecond\u{B}line\nthird")])
+        #expect(try Self.fill([(.init(slide: 1, shape: .id("3")), "Together\nsecond\u{B}line\nthird")])
             == Self.slide(Self.shapes.replacingFirst(second, with: second + "<a:p><a:r><a:t>third</a:t></a:r></a:p>")))
-        #expect(try Self.fill([("1:id=3", "Together")]) == Self.slide(Self.shapes.replacingFirst(second, with: "")))
+        #expect(try Self.fill([(.init(slide: 1, shape: .id("3")), "Together")]) == Self.slide(Self.shapes.replacingFirst(second, with: "")))
     }
 
     @Test("several slots on one slide, a table cell among them")
     func several() throws {
-        let slide = try Self.fill([("1:id=8:cell=1,1", "cell"), ("1:id=7", "seven"), ("1:id=3:p=2", "two")])
+        let slide = try Self.fill([(.init(slide: 1, shape: .id("8"), cell: .init(row: 1, column: 1)), "cell"), (.init(slide: 1, shape: .id("7")), "seven"), (.init(slide: 1, shape: .id("3"), paragraph: 2), "two")])
         for text in ["<a:t>cell</a:t>", "<a:t>seven</a:t>", "<a:t>two</a:t>", "<a:t>gether</a:t>"] { #expect(slide.contains(text)) }
     }
 
     @Test("text in several formats is reported")
     func mixed() throws {
-        let slots = try ["a=1:id=3:p=1", "b=1:id=2", "c=1:id=3:p=2"].map(TextSlot.init)
+        let slots = [
+            TextSlot("a", 1, .id("3"), paragraph: 1),
+            TextSlot("b", 1, .id("2")),
+            TextSlot("c", 1, .id("3"), paragraph: 2),
+        ]
         #expect(try PresentationScript(presentation: Self.presentation(), slots: slots).slotsWithMixedFormatting == ["a"])
     }
 
     @Test("slots that cannot be honoured are refused by name", arguments: [
-        ("let=1:id=2", .invalidName), ("Title=1:id=2", .invalidName), ("a=id=2", .invalidAnchor("id=2")), ("a=0:id=2", .invalidAnchor("0:id=2")),
-        ("a=1:id=8:cell=1", .invalidAnchor("1:id=8:cell=1")), ("a=3:id=2", .noSuchSlide(number: 3, count: 2)), ("a=1:id=99", .noSuchShape),
-        ("a=1:name=Twin", .ambiguousShape(count: 2)), ("a=1:id=8", .noText), ("a=1:id=8:cell=2,1", .noSuchCell),
-        ("a=1:id=8:cell=1,2", .mergedCell), ("a=1:id=2:cell=1,1", .noSuchCell), ("a=1:id=3:p=3", .noSuchParagraph(count: 2)),
-        ("a=1:id=9", .unsupportedContent("fld")),
-    ] as [(String, TextSlotReason)])
-    func refusedSlots(slot: String, reason: TextSlotReason) throws {
+        (TextSlot("let", 1, .id("2")), .invalidName), (TextSlot("Title", 1, .id("2")), .invalidName),
+        (TextSlot("a", 0, .id("2")), .noSuchSlide(number: 0, count: 2)), (TextSlot("a", 3, .id("2")), .noSuchSlide(number: 3, count: 2)),
+        (TextSlot("a", 1, .id("99")), .noSuchShape), (TextSlot("a", 1, .id("10")), .noSuchShape),
+        (TextSlot("a", 1, .name("Twin")), .ambiguousShape(count: 2)), (TextSlot("a", 1, .id("8")), .noText),
+        (TextSlot("a", 1, .id("8"), cell: .init(row: 2, column: 1)), .noSuchCell),
+        (TextSlot("a", 1, .id("8"), cell: .init(row: 1, column: 2)), .mergedCell),
+        (TextSlot("a", 1, .id("2"), cell: .init(row: 1, column: 1)), .noSuchCell),
+        (TextSlot("a", 1, .id("3"), paragraph: 3), .noSuchParagraph(count: 2)),
+        (TextSlot("a", 1, .id("9")), .unsupportedContent("fld")),
+    ] as [(TextSlot, TextSlotReason)])
+    func refusedSlots(slot: TextSlot, reason: TextSlotReason) throws {
         let input = try Self.presentation()
-        let name = String(slot.prefix { $0 != "=" })
-        #expect(throws: PresentationScriptError.slot(name: name, reason: reason)) {
-            try PresentationScript(presentation: input, slots: [TextSlot(slot)])
+        #expect(throws: PresentationScriptError.slot(name: slot.name, reason: reason)) {
+            try PresentationScript(presentation: input, slots: [slot])
         }
     }
 
@@ -164,22 +179,84 @@ struct PresentationScriptTests {
     func overlaps() throws {
         let input = try Self.presentation()
         #expect(throws: PresentationScriptError.slot(name: "b", reason: .overlaps("a"))) {
-            try PresentationScript(presentation: input, slots: [TextSlot("a=1:id=3"), TextSlot("b=1:ph=1:p=2")])
+            try PresentationScript(presentation: input, slots: [TextSlot("a", 1, .id("3")), TextSlot("b", 1, .placeholder("1"), paragraph: 2)])
         }
         #expect(throws: PresentationScriptError.slot(name: "a", reason: .duplicateName)) {
-            try PresentationScript(presentation: input, slots: [TextSlot("a=1:id=3"), TextSlot("a=1:id=2")])
+            try PresentationScript(presentation: input, slots: [TextSlot("a", 1, .id("3")), TextSlot("a", 1, .id("2"))])
         }
+    }
+
+    /// The slide after giving the shape with id 2 the text `value`, or as it was.
+    static func fillShape(_ body: String, _ value: String? = nil, paragraph: Int? = nil) throws -> String {
+        let input = try presentation(shape(2, "x", body))
+        var script = try PresentationScript(presentation: input, slots: [TextSlot("a", 1, .id("2"), paragraph: paragraph)])
+        if let value { script.values["a"] = value }
+        let filled = try PresentationScript(source: script.source()).filled()
+        if value == nil { #expect(try filled == PackageParts(contentsOf: input)) }
+        return String(decoding: try #require(filled["ppt/slides/slide2.xml"]), as: UTF8.self)
+    }
+
+    @Test("a line end inside a run is not a paragraph", arguments: ["\n", "\r\n", "&#13;", "&#10;"])
+    func lineEndsInRuns(lineEnd: String) throws {
+        let first = "<a:p><a:r><a:t>foo\(lineEnd)bar</a:t></a:r></a:p>", second = "<a:p><a:pPr lvl=\"3\"/><a:r><a:t>second</a:t></a:r></a:p>"
+        for paragraph in [nil, 1] { _ = try Self.fillShape(first + second, paragraph: paragraph) }
+        #expect(try Self.fillShape(first + second, "foo bar\nnew")
+            == Self.slide(Self.shape(2, "x", first + second.replacingFirst("second", with: "new"))))
+    }
+
+    @Test("a filled paragraph keeps the namespaces declared on it and on its run")
+    func namespaces() throws {
+        let drawing = "http://schemas.openxmlformats.org/drawingml/2006/main"
+        for (before, after) in [
+            ("<p xmlns=\"\(drawing)\"><r><t>old</t></r></p>", "<p xmlns=\"\(drawing)\"><r><t>new</t></r></p>"),
+            ("<a:p xmlns:a=\"\(drawing)\"><a:r><a:t>old</a:t></a:r></a:p>", "<a:p xmlns:a=\"\(drawing)\"><a:r><a:t>new</a:t></a:r></a:p>"),
+            ("<a:p xmlns:q=\"urn:q\"><a:r><a:rPr><a:hlinkClick q:id=\"1\"/></a:rPr><a:t>old</a:t></a:r></a:p>",
+             "<a:p xmlns:q=\"urn:q\"><a:r><a:rPr><a:hlinkClick q:id=\"1\"/></a:rPr><a:t>new</a:t></a:r></a:p>"),
+            ("<a:p><a:r xmlns:q=\"urn:q\"><a:rPr b=\"1\"><a:hlinkClick q:id=\"1\"/></a:rPr><a:t>old</a:t></a:r></a:p>",
+             "<a:p><a:r><a:rPr xmlns:q=\"urn:q\" b=\"1\"><a:hlinkClick q:id=\"1\"/></a:rPr><a:t>new</a:t></a:r></a:p>"),
+            ("<a:p><r xmlns=\"\(drawing)\"><rPr><latin typeface=\"X\"/></rPr><t>old</t></r></a:p>",
+             "<a:p><a:r><rPr xmlns=\"\(drawing)\"><latin typeface=\"X\"/></rPr><a:t>new</a:t></a:r></a:p>"),
+            ("<a:p />", "<a:p ><a:r><a:t>new</a:t></a:r></a:p>"),
+        ] {
+            #expect(try Self.fillShape(before, "new") == Self.slide(Self.shape(2, "x", after)))
+        }
+        // A prefix nothing declares.
+        #expect(throws: PresentationScriptError.slot(name: "a", reason: .malformedPart("ppt/slides/slide2.xml"))) {
+            try Self.fillShape("<a:p q:x=\"1\"/>")
+        }
+    }
+
+    @Test("a value for a name that is no slot is refused")
+    func unknownValues() throws {
+        var script = try PresentationScript(presentation: Self.presentation(), slots: [TextSlot("a", 1, .id("2"))])
+        script.values["typo"] = "x"
+        #expect(throws: PresentationScriptError.valueWithoutSlot("typo")) { try script.filled() }
+        #expect(throws: PresentationScriptError.valueWithoutSlot("typo")) { try script.source() }
+        script.values = [:]
+        #expect(throws: PresentationScriptError.valueWithoutSlot("a")) { try script.filled() }
+    }
+
+    @Test("a file whose parts cannot all be read is refused")
+    func damagedZip() throws {
+        let url = try Self.presentation()
+        var bytes = try Data(contentsOf: url)
+        let count = try PackageParts(contentsOf: url).parts.count
+        // The second part's local header.
+        let headers = bytes.indices.dropLast(3).filter { bytes[$0..<$0 + 4].elementsEqual([0x50, 0x4B, 3, 4]) }
+        bytes[headers[1]] = 0
+        try bytes.write(to: url)
+        #expect(throws: PackageReason.unreadableParts(read: 1, listed: count)) { try PackageParts(contentsOf: url) }
     }
 
     @Test("values that cannot be stored are refused")
     func refusedValues() throws {
-        #expect(throws: PresentationScriptError.slot(name: "s0", reason: .lineBreak)) { try Self.fill([("1:id=3:p=1", "a\nb")]) }
-        #expect(throws: PresentationScriptError.slot(name: "s0", reason: .forbiddenCharacter(1))) { try Self.fill([("1:id=2", "\u{1}")]) }
+        #expect(throws: PresentationScriptError.slot(name: "s0", reason: .lineBreak)) { try Self.fill([(.init(slide: 1, shape: .id("3"), paragraph: 1), "a\nb")]) }
+        #expect(throws: PresentationScriptError.slot(name: "s0", reason: .forbiddenCharacter(1))) { try Self.fill([(.init(slide: 1, shape: .id("2")), "\u{1}")]) }
     }
 
     @Test("an edited script is refused where it no longer says what it does")
     func refusedScripts() throws {
-        let script = try PresentationScript(presentation: Self.presentation(), slots: [TextSlot("a=1:id=2"), TextSlot("b=1:id=4")])
+        let script = try PresentationScript(presentation: Self.presentation(), slots: [TextSlot("a", 1, .id("2")), TextSlot("b", 1, .id("4"))])
         let source = try script.source()
         func refuses(_ text: String, _ replacement: String, _ expected: ScriptReason) {
             let edited = source.replacingFirst(text, with: replacement)
@@ -199,13 +276,14 @@ struct PresentationScriptTests {
         refuses("\"A & B\"", "\"A \\(x) B\"", .malformedString)
         refuses("\"A & B\"", "\"A\" + \"B\"", .malformedString)
         refuses("// @part {\"path\"", "// @part {\"paths\"", .malformedDirective)
+        refuses("\"shape\":\"2\"", "\"shape\":\"2\",\"paragraf\":1", .malformedDirective)
         refuses("ppt/slides/slide1.xml\",\"xml", "../slide1.xml\",\"xml", .badPart(.unsafeName("../slide1.xml")))
         refuses("let presentation", "print(1)\nlet presentation", .unexpectedLine)
     }
 
     @Test("invisible characters in a value are written so they can be seen")
     func literals() throws {
-        var script = try PresentationScript(presentation: Self.presentation(), slots: [TextSlot("a=1:id=2")])
+        var script = try PresentationScript(presentation: Self.presentation(), slots: [TextSlot("a", 1, .id("2"))])
         let value = "39\u{A0}則\u{B}\u{200B}\"\\\t\u{3000}é👩‍👩‍👧"
         script.values["a"] = value
         #expect(try script.source().contains("a: \"39\\u{A0}則\\u{B}\\u{200B}\\\"\\\\\\t\\u{3000}é"))
@@ -233,7 +311,7 @@ struct PresentationScriptTests {
         #expect(try PackageParts(contentsOf: other) == PackageParts(contentsOf: input))
         // The output may be what it is compared with.
         #expect(try PresentationScript.render(script: script, to: input, verifyAgainst: input, overwrite: true).verified == true)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: Self.directory.path).allSatisfy { !$0.hasSuffix(".pptx-tmp") })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: Self.directory.path).allSatisfy { !$0.hasSuffix(".opc-tmp") })
     }
 
     @Test("files that are not presentations are refused")
@@ -271,6 +349,12 @@ struct PresentationScriptTests {
         for slot in slots {
             #expect(after.contains { $0.slide == slot.anchor.slide && .id($0.shapeID) == slot.anchor.shape && $0.cell == slot.anchor.cell && $0.text == "新 " + slot.name })
         }
+    }
+}
+
+private extension TextSlot {
+    init(_ name: String, _ slide: Int, _ shape: TextAnchor.Shape, cell: TextAnchor.Cell? = nil, paragraph: Int? = nil) {
+        self.init(name: name, anchor: TextAnchor(slide: slide, shape: shape, cell: cell, paragraph: paragraph))
     }
 }
 

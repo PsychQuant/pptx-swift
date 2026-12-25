@@ -55,7 +55,9 @@ extension PackageScript where Format == PresentationFormat {
         }
     }
 
-    /// Every text a slot can stand for.
+    /// The text of every shape and visible table cell. One that holds a field or an
+    /// equation is listed too, though a slot refuses it; a slide that cannot be
+    /// parsed has no texts.
     public static func texts(in url: URL) throws -> [SlideText] {
         let package = try Self.package(at: url)
         return try slidePaths(in: package, of: url.path).enumerated().flatMap { index, part -> [SlideText] in
@@ -89,8 +91,9 @@ extension PackageScript where Format == PresentationFormat {
                     let slide = try tree ?? Self.slide(part, in: package)
                     tree = slide
                     let paragraphs = try Self.paragraphs(of: target, in: slide)
-                    let value = try Self.checked(values[target.name] ?? "", isParagraph: target.paragraph != nil)
-                    edits += try slide.edits(settingTextOf: paragraphs, to: value)
+                    let value = values[target.name] ?? ""
+                    guard try slide.text(of: paragraphs) != value else { return }
+                    edits += try slide.edits(settingTextOf: paragraphs, to: Self.checked(value, isParagraph: target.paragraph != nil))
                 }
             }
             if !edits.isEmpty, let tree {

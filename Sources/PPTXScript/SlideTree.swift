@@ -117,12 +117,14 @@ struct SlideTree {
         try paragraphs.map(text).joined(separator: "\n")
     }
 
-    /// The text of a paragraph, fields included.
+    /// The text of a paragraph, fields included. A line end stored inside a run is
+    /// a space here, because a line feed in a value starts another paragraph.
     private func text(of paragraph: Element) throws -> String {
         try paragraph.children.map { child -> String in
             if child.matches(.drawing, "br") { return Self.lineBreak }
             guard child.matches(.drawing, "r") || child.matches(.drawing, "fld"), let text = child.first(.drawing, "t") else { return "" }
             return try tree.text(of: text)
+                .replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
         }.joined()
     }
 
@@ -180,14 +182,23 @@ struct SlideTree {
         /// The format under the name it needs: a run's and a paragraph end's have one type.
         func format(_ source: Element?, as name: String) -> String {
             guard let source else { return "" }
-            let attributes = tree.source(source.range.lowerBound + 1 + source.qualifiedName.utf8.count..<source.range.upperBound)
+            let prefix = source.qualifiedName.dropLast(source.localName.count)
+            // What the run around it declares goes with it.
+            let declarations = source.bindings.sorted { $0.key < $1.key }.compactMap { key, namespace -> String? in
+                let name = key.isEmpty ? "xmlns" : "xmlns:\(key)"
+                guard paragraph.bindings[key] != namespace, source.attributes[name] == nil else { return nil }
+                return " \(name)=\"\(XMLRangeTree.escaped(namespace).replacingOccurrences(of: "\"", with: "&quot;"))\""
+            }.joined()
+            let attributes = declarations + tree.source(source.range.lowerBound + 1 + source.qualifiedName.utf8.count..<source.range.upperBound)
             guard !source.content.isEmpty || !attributes.hasSuffix("/>") else { return "<\(prefix)\(name)\(attributes)" }
             let closing = "</\(source.qualifiedName)"
             guard let close = attributes.range(of: closing, options: .backwards) else { return "" }
             return "<\(prefix)\(name)" + attributes[..<close.lowerBound] + "</\(prefix)\(name)" + attributes[close.upperBound...]
         }
         let runFormat = format(carrier?.first(.drawing, "rPr") ?? (carrier == nil ? end : nil), as: "rPr")
-        var out = "<\(paragraph.qualifiedName)>"
+        // As written, because it may declare the prefixes used inside.
+        var out = tree.source(paragraph.range.lowerBound..<paragraph.content.lowerBound)
+        if out.hasSuffix("/>") { out = out.dropLast(2) + ">" }
         if let properties = paragraph.first(.drawing, "pPr") {
             out += tree.source(properties.range)
         }
