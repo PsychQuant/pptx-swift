@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - `PPTXScript`, a second library product (PsychQuant/macdoc#278). `PresentationScript` writes a presentation out as a `.mpptx.swift` script that carries every part of the package, and `render(script:to:verifyAgainst:overwrite:)` builds the presentation again. The parts come back byte for byte, because they are never read into `PPTXSwift`'s model. Only the names, order and contents of the parts are kept, not how the zip was compressed. A `TextSlot` makes the text of a shape, placeholder, table cell or single paragraph a named parameter of the script; filling it rewrites that text only and keeps the paragraph's properties and the format of its longest run. `PresentationScript.texts(in:)` lists the texts a slot can stand for. Text with a field or an equation cannot be a slot.
-- `OPCScript`, a third library product: the part of a script that is the same for every OPC document (`PackageParts`, `XMLRangeTree`, the script's form, rendering and comparing). `PPTXScript` is built on it, and che-excel-mcp uses it for workbooks (PsychQuant/macdoc#244).
+- `OPCScript`, a third library product: the part of a script that is the same for every OPC document (`PackageParts`, `XMLRangeTree`, the script's form, rendering and comparing). `PPTXScript` is built on it, and it is meant for workbooks in che-excel-mcp as well (PsychQuant/macdoc#244).
 - `Shape.transformSource` / `Picture.transformSource: TransformSource` (read-only): `.explicit` when the slide has its own `a:xfrm` or the element was built or moved in code, `.inherited` when the values come from the layout or master, `.missing` when none of them has any.
 
 ### Fixed
