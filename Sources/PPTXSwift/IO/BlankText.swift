@@ -21,10 +21,18 @@ enum BlankText {
     private static let markedTextElement = try! NSRegularExpression(
         pattern: #"(<(?:[A-Za-z_][\w.\-]*:)?t(?:\s[^<>]*)?(?<!/)>)\x{10FFFD}([ \t\r\n]+)(?=</(?:[A-Za-z_][\w.\-]*:)?t\s*>)"#)
 
-    /// `xml` with every white-space-only `t` element marked. Bytes that are
-    /// not UTF-8, the only encoding PowerPoint writes, are returned as they are.
+    private static let declaredEncoding = try! NSRegularExpression(
+        pattern: #"^\x{FEFF}?<\?xml\s[^>]*?\bencoding\s*=\s*["']([^"']*)["']"#)
+
+    /// `xml` with every white-space-only `t` element marked. A document in
+    /// another encoding than UTF-8, the only one PowerPoint writes, is returned
+    /// as it is; one that only declares another would read the mark's bytes as
+    /// other characters.
     static func protected(_ xml: Data) -> Data {
         guard let text = String(data: xml, encoding: .utf8) else { return xml }
+        let start = NSRange(text.startIndex..., in: text)
+        if let declaration = declaredEncoding.firstMatch(in: text, range: start),
+           let name = Range(declaration.range(at: 1), in: text), text[name].lowercased() != "utf-8" { return xml }
         let marked = blankTextElement.stringByReplacingMatches(
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "$1\(mark)$2")
         return Data(marked.utf8)

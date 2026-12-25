@@ -133,6 +133,17 @@ struct SlideRoundTripTests {
         #expect(comment.slides[0].notes == nil)   // only a date and a page number
     }
 
+    /// PowerPoint writes a text body with an equation twice: for itself, and as
+    /// a fallback for other programs.
+    @Test func `Notes with a fallback are read once`() throws {
+        let reread = try Self.reading(Self.presentation([Self.textSlide("one", notes: "n")]), editing: "ppt/notesSlides/notesSlide1.xml") {
+            guard let start = $0.range(of: "<p:sp>", options: .backwards), let end = $0.range(of: "</p:sp>", options: .backwards) else { return $0 }
+            let body = $0[start.lowerBound..<end.upperBound]
+            return $0.replacingCharacters(in: start.lowerBound..<end.upperBound, with: "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"p\">\(body)</mc:Choice><mc:Fallback>\(body)</mc:Fallback></mc:AlternateContent>")
+        }
+        #expect(reread.slides[0].notes == "n")
+    }
+
     @Test func `A notes page without a body placeholder gives its other text`() throws {
         let reread = try Self.reading(Self.presentation([Self.textSlide("one", notes: "kept")]),
                                       editing: "ppt/notesSlides/notesSlide1.xml") {
@@ -226,6 +237,33 @@ struct SlideRoundTripTests {
         #expect(protected("<t> </t><a:t/> <a:tab> </a:tab><a:t></a:t>") == "<t>\(mark) </t><a:t/> <a:tab> </a:tab><a:t></a:t>")
         let utf16 = "<a:t> </a:t>".data(using: .utf16)!
         #expect(BlankText.protected(utf16) == utf16)
+        #expect(protected("<?xml version=\"1.0\" encoding='utf-8'?><t> </t>").contains(mark))
+        #expect(protected("<?xml version=\"1.0\"?><t> </t>").contains(mark))
+        let latin = "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><t> </t>"
+        #expect(protected(latin) == latin)
+    }
+
+    @Test func `A slide declared in another encoding keeps its text`() throws {
+        let reread = try Self.reading(Self.presentation([Self.textSlide("one"), Self.textSlide("two")]), editing: "ppt/slides/slide1.xml") {
+            $0.replacingOccurrences(of: "encoding=\"UTF-8\"", with: "encoding=\"US-ASCII\"")
+                .replacingOccurrences(of: "<a:t>one</a:t></a:r>", with: "<a:t>one</a:t></a:r><a:r><a:t> </a:t></a:r><a:r><a:t>more</a:t></a:r>")
+        }
+        guard case .shape(let shape)? = reread.slides.first?.elements.first else { Issue.record("no shape"); return }
+        let runs = shape.textBody?.paragraphs.flatMap(\.runs).map(\.text) ?? []
+        #expect(runs.first == "one" && runs.last == "more" && !runs.joined().contains(BlankText.mark))
+    }
+
+    // MARK: - Targets from the package root
+
+    @Test func `Relationship targets may start at the package root`() throws {
+        let pres = Self.presentation([Self.textSlide("one", notes: "n"), Self.textSlide("two")])
+        let expected = try TemporaryPPTX.written(pres) { try PptxReader.read(from: $0) }
+        let reread = try Self.reading(pres, editing: "ppt/_rels/presentation.xml.rels") {
+            $0.replacingOccurrences(of: "Target=\"", with: "Target=\"/ppt/")
+        }
+        #expect(reread.slides.map(\.notes) == ["n", nil])
+        #expect(reread.theme != nil && reread.theme?.name == expected.theme?.name)
+        #expect(reread.slideMasters.count == expected.slideMasters.count && !reread.slideMasters.isEmpty)
     }
 
     // MARK: - Media of deleted slides

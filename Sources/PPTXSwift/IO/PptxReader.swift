@@ -83,9 +83,12 @@ public struct PptxReader {
             from: tempDir.appendingPathComponent("ppt/_rels/presentation.xml.rels")
         )
 
+        /// 關係指到的 part；Target 可以是相對路徑，也可以是從封裝根目錄開始的 `/ppt/…`。
+        func partPath(_ rel: Rel) -> String? { resolvePartPath(target: rel.target, relativeTo: "ppt/presentation.xml") }
+
         // 3. 解析 theme
-        if let themeRel = presRels.first(where: { $0.isTheme }) {
-            let themeURL = tempDir.appendingPathComponent("ppt/\(themeRel.target)")
+        if let themePath = presRels.first(where: { $0.isTheme }).flatMap(partPath) {
+            let themeURL = tempDir.appendingPathComponent(themePath)
             if FileManager.default.fileExists(atPath: themeURL.path) {
                 let themeData = try Data(contentsOf: themeURL)
                 let themeXML = try XMLDocument(data: themeData)
@@ -98,17 +101,15 @@ public struct PptxReader {
 
         var placeholderCache: [String: PlaceholderTransforms] = [:]
         for slideRel in slideRels {
-            let slideURL = tempDir.appendingPathComponent("ppt/\(slideRel.target)")
+            guard let slidePartPath = partPath(slideRel) else { continue }
+            let slideURL = tempDir.appendingPathComponent(slidePartPath)
             guard FileManager.default.fileExists(atPath: slideURL.path) else { continue }
 
             let slideData = try Data(contentsOf: slideURL)
             let slideXML = try XMLDocument(data: BlankText.protected(slideData))
 
             // 投影片的 relationships
-            let slideFileName = (slideRel.target as NSString).lastPathComponent
-            let slideRelsURL = tempDir.appendingPathComponent("ppt/slides/_rels/\(slideFileName).rels")
-            let slidePartPath = resolvePartPath(target: slideRel.target, relativeTo: "ppt/presentation.xml")
-                ?? "ppt/slides/\(slideFileName)"
+            let slideRelsURL = tempDir.appendingPathComponent(relationshipsPath(ofPart: slidePartPath))
             let slideRelationships = ((try? parseRelationships(from: slideRelsURL)) ?? []).map { rel in
                 var rel = rel
                 rel.mediaFileName = resolvedMediaFileName(for: rel, sourcePartPath: slidePartPath, packageRoot: tempDir)
@@ -122,9 +123,8 @@ public struct PptxReader {
                     cache: &placeholderCache))
 
             // 解析 notes
-            if let notesRel = slideRelationships.first(where: { $0.isNotesSlide }) {
-                let notesPath = resolvePartPath(target: notesRel.target, relativeTo: slidePartPath)
-                    ?? "ppt/slides/\(notesRel.target)"
+            if let notesRel = slideRelationships.first(where: { $0.isNotesSlide }),
+               let notesPath = resolvePartPath(target: notesRel.target, relativeTo: slidePartPath) {
                 let notesURL = tempDir.appendingPathComponent(notesPath)
                 if FileManager.default.fileExists(atPath: notesURL.path) {
                     let notesData = try Data(contentsOf: notesURL)
@@ -142,7 +142,8 @@ public struct PptxReader {
         // 6. 解析 slide masters
         let masterRels = presRels.filter { $0.isSlideMaster }
         for masterRel in masterRels {
-            let masterURL = tempDir.appendingPathComponent("ppt/\(masterRel.target)")
+            guard let masterPath = partPath(masterRel) else { continue }
+            let masterURL = tempDir.appendingPathComponent(masterPath)
             if FileManager.default.fileExists(atPath: masterURL.path) {
                 let masterData = try Data(contentsOf: masterURL)
                 let masterXML = try XMLDocument(data: masterData)
@@ -154,7 +155,8 @@ public struct PptxReader {
         // 7. 解析 slide layouts
         let layoutRels = presRels.filter { $0.isSlideLayout }
         for layoutRel in layoutRels {
-            let layoutURL = tempDir.appendingPathComponent("ppt/\(layoutRel.target)")
+            guard let layoutPath = partPath(layoutRel) else { continue }
+            let layoutURL = tempDir.appendingPathComponent(layoutPath)
             if FileManager.default.fileExists(atPath: layoutURL.path) {
                 let layoutData = try Data(contentsOf: layoutURL)
                 let layoutXML = try XMLDocument(data: layoutData)
@@ -191,9 +193,8 @@ public struct PptxReader {
         guard let layoutPath = partPath(relationships, from: slidePartPath, where: \.isSlideLayout) else { return nil }
         if let cached = cache[layoutPath] { return cached }
 
-        let layoutName = layoutPath as NSString
-        let relsPath = "\(layoutName.deletingLastPathComponent)/_rels/\(layoutName.lastPathComponent).rels"
-        let layoutRels = (try? parseRelationships(from: packageRoot.appendingPathComponent(relsPath))) ?? []
+        let relsURL = packageRoot.appendingPathComponent(relationshipsPath(ofPart: layoutPath))
+        let layoutRels = (try? parseRelationships(from: relsURL)) ?? []
         let masterPath = partPath(layoutRels, from: layoutPath, where: \.isSlideMaster)
         let transforms = PlaceholderTransforms(layout: document(layoutPath), master: masterPath.flatMap(document))
         cache[layoutPath] = transforms
@@ -260,6 +261,13 @@ public struct PptxReader {
     }
 
     // MARK: - Part names
+
+    /// The relationships part of `partPath`: `ppt/slides/slide1.xml` has
+    /// `ppt/slides/_rels/slide1.xml.rels`.
+    private static func relationshipsPath(ofPart partPath: String) -> String {
+        let name = partPath as NSString
+        return "\(name.deletingLastPathComponent)/_rels/\(name.lastPathComponent).rels"
+    }
 
     /// The media file name an image relationship points at, or nil unless all
     /// hold: the relationship is an internal image relationship, its target
@@ -1363,8 +1371,10 @@ public struct PptxReader {
     /// body placeholder (some producers omit it) gives the text of every shape
     /// that is not one of them.
     private static func parseNotes(from xml: XMLDocument) throws -> String? {
+        // A body with an equation is in `mc:AlternateContent`, whose `mc:Fallback`
+        // repeats it for programs that cannot show one.
         let pageFurniture: Set<String> = ["sldImg", "hdr", "ftr", "dt", "sldNum"]
-        let shapes = try xml.nodes(forXPath: "//*[local-name()='sp']").compactMap { node -> (type: String?, shape: XMLNode) in
+        let shapes = try xml.nodes(forXPath: "//*[local-name()='sp'][not(ancestor::*[local-name()='Fallback'])]").compactMap { node -> (type: String?, shape: XMLNode) in
             let placeholder = try node.nodes(forXPath: "*[local-name()='nvSpPr']/*[local-name()='nvPr']/*[local-name()='ph']")
                 .first as? XMLElement
             // `type` is optional and defaults to `obj`; nil here means "not a placeholder".
