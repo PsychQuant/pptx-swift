@@ -1,4 +1,5 @@
 import Foundation
+import OPCScript
 import Testing
 @testable import PPTXScript
 
@@ -89,7 +90,8 @@ struct PresentationScriptTests {
             // A file saved with CRLF line ends reads the same.
             try Data(script.source().split(separator: "\n", omittingEmptySubsequences: false).joined(separator: "\r\n").utf8).write(to: file)
             let result = try PresentationScript.render(script: file, to: output, verifyAgainst: input)
-            #expect(result == .init(written: output.path, verified: true, differingParts: [], filledParts: []))
+            #expect(result.written == output.path && result.verified == true)
+            #expect(result.differingParts.isEmpty && result.filledParts.isEmpty)
             #expect(try PackageParts(contentsOf: output) == PackageParts(contentsOf: input))
         }
     }
@@ -149,8 +151,8 @@ struct PresentationScriptTests {
         ("a=1:name=Twin", .ambiguousShape(count: 2)), ("a=1:id=8", .noText), ("a=1:id=8:cell=2,1", .noSuchCell),
         ("a=1:id=8:cell=1,2", .mergedCell), ("a=1:id=2:cell=1,1", .noSuchCell), ("a=1:id=3:p=3", .noSuchParagraph(count: 2)),
         ("a=1:id=9", .unsupportedContent("fld")),
-    ] as [(String, PresentationScriptError.SlotReason)])
-    func refusedSlots(slot: String, reason: PresentationScriptError.SlotReason) throws {
+    ] as [(String, TextSlotReason)])
+    func refusedSlots(slot: String, reason: TextSlotReason) throws {
         let input = try Self.presentation()
         let name = String(slot.prefix { $0 != "=" })
         #expect(throws: PresentationScriptError.slot(name: name, reason: reason)) {
@@ -179,7 +181,7 @@ struct PresentationScriptTests {
     func refusedScripts() throws {
         let script = try PresentationScript(presentation: Self.presentation(), slots: [TextSlot("a=1:id=2"), TextSlot("b=1:id=4")])
         let source = try script.source()
-        func refuses(_ text: String, _ replacement: String, _ expected: PresentationScriptError.ScriptReason) {
+        func refuses(_ text: String, _ replacement: String, _ expected: ScriptReason) {
             let edited = source.replacingFirst(text, with: replacement)
             #expect(edited != source)
             #expect { try PresentationScript(source: edited) } throws: { error in
@@ -190,6 +192,7 @@ struct PresentationScriptTests {
         refuses("// @slot {\"name\":\"a\"", "// slot {\"name\":\"a\"", .unboundSlot("a"))
         refuses("// @slot", "//@slot", .unexpectedLine)
         refuses("// @slot", "// @slots", .unknownDirective("slots"))
+        refuses("// @slot", "// @expect \"x\"\n// @slot", .unknownDirective("expect"))
         refuses("    a: String,\n", "", .unboundSlot("a"))
         refuses("a: \"A & B\",\n", "", .missingValue("a"))
         refuses("a: \"A & B\"", "c: \"A & B\"", .unknownValue("c"))
@@ -214,8 +217,9 @@ struct PresentationScriptTests {
         let input = try Self.presentation(), other = try Self.presentation(Self.shape(2, "x", Self.title))
         let script = Self.file(".mpptx.swift"), output = Self.file(".pptx")
         try Data(PresentationScript(presentation: input).source().utf8).write(to: script)
-        #expect(try PresentationScript.render(script: script, to: output, verifyAgainst: other)
-            == .init(written: nil, verified: false, differingParts: ["ppt/slides/slide2.xml"], filledParts: []))
+        let failed = try PresentationScript.render(script: script, to: output, verifyAgainst: other)
+        #expect(failed.written == nil && failed.verified == false)
+        #expect(failed.differingParts == ["ppt/slides/slide2.xml"])
         #expect(!FileManager.default.fileExists(atPath: output.path))
         let broken = Self.file(".mpptx.swift")
         try (Data(contentsOf: script) + [0xFF]).write(to: broken)
@@ -242,7 +246,7 @@ struct PresentationScriptTests {
         #expect(package.add(.init(path: "a.xml", data: Data())) == .duplicateName("a.xml"))
         let url = Self.file(".pptx")
         try package.write(to: url)
-        #expect(throws: PresentationScriptError.notAPresentation(url.path)) { try PresentationScript(presentation: url) }
+        #expect(throws: PresentationScriptError.wrongDocument(url.path)) { try PresentationScript(presentation: url) }
     }
 
     @Test("the repository's PowerPoint files come back part for part", arguments: ["sample1", "header", "table", "shapes", "comment", "perf", "audio", "cropped"])

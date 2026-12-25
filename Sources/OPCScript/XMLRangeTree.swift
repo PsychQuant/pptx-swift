@@ -1,18 +1,30 @@
+import Foundation
+
+/// The names one namespace goes by: Transitional and Strict.
+public struct XMLVocabulary: Sendable {
+    public let namespaces: [String]
+
+    public init(_ namespaces: String...) { self.namespaces = namespaces }
+
+    public static let relationships = XMLVocabulary("http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                                                    "http://purl.oclc.org/ooxml/officeDocument/relationships")
+}
+
 /// The elements of an XML part with the byte range each one takes up, so that a
 /// change can replace exactly those bytes and leave every other one alone.
-struct XMLRangeTree {
-    final class Element {
-        let namespace: String
-        let localName: String
+public struct XMLRangeTree {
+    public final class Element {
+        public let namespace: String
+        public let localName: String
         /// The name as written, with its prefix.
-        let qualifiedName: String
+        public let qualifiedName: String
         /// Values by name as written, decoded.
-        let attributes: [String: String]
-        fileprivate(set) var children: [Element] = []
+        public let attributes: [String: String]
+        public fileprivate(set) var children: [Element] = []
         /// From `<` of the start tag to `>` of the end tag.
-        fileprivate(set) var range: Range<Int>
+        public fileprivate(set) var range: Range<Int>
         /// Between the tags; empty for `<x/>`.
-        fileprivate(set) var content: Range<Int>
+        public fileprivate(set) var content: Range<Int>
         /// The namespace of each prefix in force here.
         fileprivate let bindings: [String: String]
 
@@ -27,14 +39,14 @@ struct XMLRangeTree {
             self.bindings = bindings
         }
 
-        func first(_ vocabulary: Vocabulary, _ name: String) -> Element? { children.first { $0.matches(vocabulary, name) } }
-        func all(_ vocabulary: Vocabulary, _ name: String) -> [Element] { children.filter { $0.matches(vocabulary, name) } }
-        func matches(_ vocabulary: Vocabulary, _ name: String) -> Bool {
+        public func first(_ vocabulary: XMLVocabulary, _ name: String) -> Element? { children.first { $0.matches(vocabulary, name) } }
+        public func all(_ vocabulary: XMLVocabulary, _ name: String) -> [Element] { children.filter { $0.matches(vocabulary, name) } }
+        public func matches(_ vocabulary: XMLVocabulary, _ name: String) -> Bool {
             localName == name && vocabulary.namespaces.contains(namespace)
         }
 
         /// An attribute in a namespace, whatever its prefix.
-        func attribute(_ vocabulary: Vocabulary, _ name: String) -> String? {
+        public func attribute(_ vocabulary: XMLVocabulary, _ name: String) -> String? {
             attributes.first { key, _ in
                 let parts = key.split(separator: ":")
                 return parts.count == 2 && parts[1] == name && bindings[String(parts[0])].map(vocabulary.namespaces.contains) == true
@@ -42,38 +54,27 @@ struct XMLRangeTree {
         }
 
         /// Every descendant, in document order.
-        var descendants: [Element] { children.flatMap { [$0] + $0.descendants } }
+        public var descendants: [Element] { children.flatMap { [$0] + $0.descendants } }
     }
 
-    /// The Transitional and Strict names of a namespace.
-    enum Vocabulary {
-        case drawing, presentation, relationships
+    public struct Malformed: Error { public let offset: Int }
 
-        var namespaces: [String] {
-            switch self {
-            case .drawing: return ["http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main"]
-            case .presentation: return ["http://schemas.openxmlformats.org/presentationml/2006/main", "http://purl.oclc.org/ooxml/presentationml/main"]
-            case .relationships: return ["http://schemas.openxmlformats.org/officeDocument/2006/relationships", "http://purl.oclc.org/ooxml/officeDocument/relationships"]
-            }
-        }
-    }
-
-    struct Malformed: Error { let offset: Int }
-
-    let bytes: [UInt8]
-    let root: Element
+    public let bytes: [UInt8]
+    public let root: Element
 
     /// Deeper nesting than any real part has; a stop before the stack overflows.
     private static let maximumDepth = 256
 
-    init(_ bytes: [UInt8]) throws {
+    public init(_ data: Data) throws { try self.init([UInt8](data)) }
+
+    public init(_ bytes: [UInt8]) throws {
         self.bytes = bytes
         var parser = Parser(bytes: bytes)
         root = try parser.document(maximumDepth: Self.maximumDepth)
     }
 
     /// The characters directly inside `element`, with references and CDATA resolved.
-    func text(of element: Element) throws -> String {
+    public func text(of element: Element) throws -> String {
         var out: [UInt8] = []
         var position = element.content.lowerBound
         var children = element.children[...]
@@ -96,6 +97,65 @@ struct XMLRangeTree {
         }
         return String(decoding: out, as: UTF8.self)
     }
+
+    // MARK: Editing
+
+    public struct Edit {
+        public let range: Range<Int>
+        public let bytes: [UInt8]
+
+        public init(_ range: Range<Int>, _ text: String) {
+            self.range = range
+            bytes = Array(text.utf8)
+        }
+    }
+
+    /// The part with the bytes of each edit's range replaced. Throws when the
+    /// result is no longer well formed.
+    public func applying(_ edits: [Edit]) throws -> Data {
+        var out: [UInt8] = []
+        var position = 0
+        // Edits at one place stay in the order given.
+        let sorted = edits.enumerated().sorted {
+            ($0.element.range.lowerBound, $0.element.range.upperBound, $0.offset) < ($1.element.range.lowerBound, $1.element.range.upperBound, $1.offset)
+        }
+        for (_, edit) in sorted {
+            guard edit.range.lowerBound >= position else { throw Malformed(offset: edit.range.lowerBound) }
+            out += bytes[position..<edit.range.lowerBound] + edit.bytes
+            position = edit.range.upperBound
+        }
+        out += bytes[position...]
+        _ = try XMLRangeTree(out)
+        return Data(out)
+    }
+
+    /// The part's text at `range`, as written.
+    public func source(_ range: Range<Int>) -> String { String(decoding: bytes[range], as: UTF8.self) }
+
+    /// `text` as the content of an element.
+    public static func escaped(_ text: String) -> String {
+        // By scalar, because a combining mark after one of these makes one Character with it.
+        text.unicodeScalars.map { scalar in
+            switch scalar {
+            case "&": return "&amp;"
+            case "<": return "&lt;"
+            case ">": return "&gt;"
+            default: return String(scalar)
+            }
+        }.joined()
+    }
+
+    /// The first character of `text` that XML 1.0 cannot hold.
+    public static func forbiddenCharacter(in text: String) -> UInt32? {
+        text.unicodeScalars.map(\.value).first { code in
+            switch code {
+            case 0x9, 0xA, 0xD, 0x20...0xD7FF, 0xE000...0xFFFD, 0x10000...0x10FFFF: return false
+            default: return true
+            }
+        }
+    }
+
+    // MARK: Parsing
 
     private struct Parser {
         let bytes: [UInt8]

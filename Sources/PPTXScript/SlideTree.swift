@@ -1,4 +1,10 @@
 import Foundation
+import OPCScript
+
+extension XMLVocabulary {
+    static let drawing = XMLVocabulary("http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main")
+    static let presentation = XMLVocabulary("http://schemas.openxmlformats.org/presentationml/2006/main", "http://purl.oclc.org/ooxml/presentationml/main")
+}
 
 /// A slide part, with the shapes whose text can be read and replaced.
 struct SlideTree {
@@ -16,7 +22,7 @@ struct SlideTree {
     let tree: XMLRangeTree
 
     init(_ data: Data) throws {
-        tree = try XMLRangeTree([UInt8](data))
+        tree = try XMLRangeTree(data)
     }
 
     /// `p:sp` and `p:graphicFrame` elements, those inside groups included.
@@ -71,7 +77,7 @@ struct SlideTree {
         return match.id
     }
 
-    typealias Reason = PresentationScriptError.SlotReason
+    typealias Reason = TextSlotReason
 
     func body(shapeID: String, cell: TextAnchor.Cell?) throws -> Element {
         let matches = shapes.filter { Self.identity(of: $0)?.id == shapeID }
@@ -135,7 +141,7 @@ struct SlideTree {
                 // Language and proofing marks do not show.
                 let hidden = ["lang", "altLang", "dirty", "err", "noProof", "smtClean", "smtId"]
                 return properties.attributes.filter { !hidden.contains($0.key) }.map { "\($0.key)=\($0.value)" }.sorted()
-                    + [String(decoding: tree.bytes[properties.content], as: UTF8.self)]
+                    + [tree.source(properties.content)]
             }
             return formats.contains { $0.filter { !$0.isEmpty } != formats[0].filter { !$0.isEmpty } }
         }
@@ -143,33 +149,28 @@ struct SlideTree {
 
     // MARK: Replacing
 
-    struct Edit {
-        let range: Range<Int>
-        let bytes: [UInt8]
-    }
-
     /// What gives `paragraphs` (all of a body's, or one) the text `value`.
     ///
     /// Line by line, a paragraph keeps its properties and takes the format of
     /// its longest run; one whose text stays the same is not touched. More
     /// lines than paragraphs repeat the last paragraph, and fewer remove the
     /// ones left over.
-    func edits(settingTextOf paragraphs: [Element], to value: String) throws -> [Edit] {
+    func edits(settingTextOf paragraphs: [Element], to value: String) throws -> [XMLRangeTree.Edit] {
         let lines = value.components(separatedBy: "\n")
-        var edits: [Edit] = []
+        var edits: [XMLRangeTree.Edit] = []
         for (paragraph, line) in zip(paragraphs, lines) where try text(of: paragraph) != line {
-            edits.append(Edit(range: paragraph.range, bytes: try rewritten(paragraph, line)))
+            edits.append(XMLRangeTree.Edit(paragraph.range, try rewritten(paragraph, line)))
         }
         if lines.count > paragraphs.count, let last = paragraphs.last {
-            let added = try lines[paragraphs.count...].flatMap { try rewritten(last, $0) }
-            edits.append(Edit(range: last.range.upperBound..<last.range.upperBound, bytes: added))
+            let added = try lines[paragraphs.count...].map { try rewritten(last, $0) }.joined()
+            edits.append(XMLRangeTree.Edit(last.range.upperBound..<last.range.upperBound, added))
         }
-        for extra in paragraphs.dropFirst(lines.count) { edits.append(Edit(range: extra.range, bytes: [])) }
+        for extra in paragraphs.dropFirst(lines.count) { edits.append(XMLRangeTree.Edit(extra.range, "")) }
         return edits
     }
 
     /// `paragraph` with `line` as its only text.
-    private func rewritten(_ paragraph: Element, _ line: String) throws -> [UInt8] {
+    private func rewritten(_ paragraph: Element, _ line: String) throws -> String {
         let prefix = paragraph.qualifiedName.dropLast(paragraph.localName.count)
         let runs = paragraph.all(.drawing, "r")
         let carrier = try runs.map { run in
@@ -179,7 +180,7 @@ struct SlideTree {
         /// The format under the name it needs: a run's and a paragraph end's have one type.
         func format(_ source: Element?, as name: String) -> String {
             guard let source else { return "" }
-            let attributes = String(decoding: tree.bytes[source.range.lowerBound + 1 + source.qualifiedName.utf8.count..<source.range.upperBound], as: UTF8.self)
+            let attributes = tree.source(source.range.lowerBound + 1 + source.qualifiedName.utf8.count..<source.range.upperBound)
             guard !source.content.isEmpty || !attributes.hasSuffix("/>") else { return "<\(prefix)\(name)\(attributes)" }
             let closing = "</\(source.qualifiedName)"
             guard let close = attributes.range(of: closing, options: .backwards) else { return "" }
@@ -188,42 +189,15 @@ struct SlideTree {
         let runFormat = format(carrier?.first(.drawing, "rPr") ?? (carrier == nil ? end : nil), as: "rPr")
         var out = "<\(paragraph.qualifiedName)>"
         if let properties = paragraph.first(.drawing, "pPr") {
-            out += String(decoding: tree.bytes[properties.range], as: UTF8.self)
+            out += tree.source(properties.range)
         }
         for (index, part) in line.components(separatedBy: Self.lineBreak).enumerated() {
             if index > 0 { out += "<\(prefix)br>\(runFormat)</\(prefix)br>" }
-            if !part.isEmpty { out += "<\(prefix)r>\(runFormat)<\(prefix)t>\(Self.escaped(part))</\(prefix)t></\(prefix)r>" }
+            if !part.isEmpty { out += "<\(prefix)r>\(runFormat)<\(prefix)t>\(XMLRangeTree.escaped(part))</\(prefix)t></\(prefix)r>" }
         }
         // An emptied paragraph keeps its format here, so it can be filled again.
-        out += end.map { String(decoding: tree.bytes[$0.range], as: UTF8.self) }
+        out += end.map { tree.source($0.range) }
             ?? (line.isEmpty ? format(carrier?.first(.drawing, "rPr"), as: "endParaRPr") : "")
-        return Array((out + "</\(paragraph.qualifiedName)>").utf8)
-    }
-
-    private static func escaped(_ text: String) -> String {
-        // By scalar, because a combining mark after one of these makes one Character with it.
-        text.unicodeScalars.map { scalar in
-            switch scalar {
-            case "&": return "&amp;"
-            case "<": return "&lt;"
-            case ">": return "&gt;"
-            default: return String(scalar)
-            }
-        }.joined()
-    }
-
-    func applying(_ edits: [Edit]) throws -> Data {
-        var out: [UInt8] = []
-        var position = 0
-        for edit in edits.sorted(by: { ($0.range.lowerBound, $0.range.upperBound) < ($1.range.lowerBound, $1.range.upperBound) }) {
-            out += tree.bytes[position..<edit.range.lowerBound] + edit.bytes
-            position = edit.range.upperBound
-        }
-        out += tree.bytes[position...]
-        // The result must still be a well-formed part.
-        _ = try XMLRangeTree(out)
-        return Data(out)
+        return out + "</\(paragraph.qualifiedName)>"
     }
 }
-
-extension PresentationScriptError.SlotReason: Error {}

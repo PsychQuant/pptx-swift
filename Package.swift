@@ -6,7 +6,9 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "PPTXSwift", targets: ["PPTXSwift"]),
-        .library(name: "PPTXScript", targets: ["PPTXScript"])
+        .library(name: "PPTXScript", targets: ["PPTXScript"]),
+        // What a script of any OPC document needs; also used by che-excel-mcp.
+        .library(name: "OPCScript", targets: ["OPCScript"])
     ],
     dependencies: [
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.0"),
@@ -20,8 +22,9 @@ let package = Package(
                 .product(name: "OOXMLSwift", package: "ooxml-swift")
             ]
         ),
-        .target(name: "PPTXScript", dependencies: ["ZIPFoundation"]),
-        .testTarget(name: "PPTXScriptTests", dependencies: ["PPTXScript", "ZIPFoundation"]),
+        .target(name: "OPCScript", dependencies: ["ZIPFoundation"]),
+        .target(name: "PPTXScript", dependencies: ["OPCScript"]),
+        .testTarget(name: "PPTXScriptTests", dependencies: ["PPTXScript", "OPCScript"]),
         .testTarget(
             name: "PPTXSwiftTests",
             dependencies: [

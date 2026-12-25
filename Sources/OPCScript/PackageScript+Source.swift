@@ -1,16 +1,17 @@
 import Foundation
 
-extension PresentationScript {
+extension PackageScript {
     /// The words a parameter cannot be named without backticks.
-    private static let keywords: Set<String> = [
+    private static var keywords: Set<String> { [
         "as", "associatedtype", "break", "case", "catch", "class", "continue", "default", "defer", "deinit", "do", "else",
         "enum", "extension", "fallthrough", "false", "fileprivate", "for", "func", "guard", "if", "import", "in", "init",
         "inout", "internal", "is", "let", "nil", "operator", "private", "precedencegroup", "protocol", "public", "repeat",
         "rethrows", "return", "self", "static", "struct", "subscript", "super", "switch", "throw", "throws", "true", "try",
         "typealias", "var", "where", "while",
-    ]
+    ] }
 
-    static func isParameterName(_ name: String) -> Bool {
+    /// Whether `name` can be a parameter of the script.
+    public static func isParameterName(_ name: String) -> Bool {
         guard let first = name.unicodeScalars.first, first == "_" || ("a"..."z").contains(first), name != "_" else { return false }
         return !keywords.contains(name) && name.unicodeScalars.allSatisfy {
             $0 == "_" || ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0)
@@ -51,15 +52,16 @@ extension PresentationScript {
         func directive(_ name: String, _ value: some Encodable) throws -> String {
             "        // @\(name) " + String(decoding: try encoder.encode(value), as: UTF8.self)
         }
-        var lines = ["import PPTXScript", ""]
-        lines += targets.isEmpty ? ["func makePresentation() -> PackageParts {"]
-            : ["func makePresentation("] + Self.listed(slotNames.map { "\($0): String" }) + [") -> PackageParts {"]
+        var lines = ["import \(Format.module)", ""]
+        lines += targets.isEmpty ? ["func \(Format.function)() -> PackageParts {"]
+            : ["func \(Format.function)("] + Self.listed(slotNames.map { "\($0): String" }) + [") -> PackageParts {"]
         lines.append("    PackageParts {")
+        for text in expected { lines.append(try directive("expect", text)) }
         for target in targets { lines.append(try directive("slot", target)) }
         for part in package.parts { lines.append(try directive("part", CarriedPart(part))) }
         lines += ["    }", "}", ""]
-        lines += targets.isEmpty ? ["let presentation = makePresentation()"]
-            : ["let presentation = makePresentation("] + Self.listed(slotNames.map { "\($0): \(Self.quoted(values[$0] ?? ""))" }) + [")"]
+        lines += targets.isEmpty ? ["let \(Format.constant) = \(Format.function)()"]
+            : ["let \(Format.constant) = \(Format.function)("] + Self.listed(slotNames.map { "\($0): \(Self.quoted(values[$0] ?? ""))" }) + [")"]
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -96,15 +98,15 @@ extension PresentationScript {
         var reader = Reader(source)
         let decoder = JSONDecoder()
 
-        try reader.expect("import PPTXScript")
+        try reader.expect("import \(Format.module)")
         var parameters: [String] = []
-        if try reader.next() == "func makePresentation(" {
+        if try reader.next() == "func \(Format.function)(" {
             while let line = try reader.item(until: ") -> PackageParts {") {
                 guard line.hasSuffix(": String"), Self.isParameterName(String(line.dropLast(8))) else { throw reader.unexpected }
                 parameters.append(String(line.dropLast(8)))
                 guard Set(parameters).count == parameters.count else { throw reader.unexpected }
             }
-        } else if reader.line != "func makePresentation() -> PackageParts {" {
+        } else if reader.line != "func \(Format.function)() -> PackageParts {" {
             throw reader.unexpected
         }
         try reader.expect("PackageParts {")
@@ -113,17 +115,15 @@ extension PresentationScript {
             let text = reader.line.dropFirst(4)
             let name = String(text.prefix { $0 != " " }), body = Data(text.dropFirst(name.count).utf8)
             switch name {
+            case "expect" where Format.canExpect:
+                guard let text = try? decoder.decode(String.self, from: body) else { throw reader.failure(.malformedDirective) }
+                expected.append(text)
             case "slot":
-                guard let target = try? decoder.decode(Target.self, from: body) else { throw reader.failure(.malformedDirective) }
+                guard let target = try? decoder.decode(Format.Target.self, from: body) else { throw reader.failure(.malformedDirective) }
                 guard parameters.contains(target.name), !slotNames.contains(target.name) else {
                     throw reader.failure(.unboundSlot(target.name))
                 }
-                do {
-                    try Self.refuseOverlap(target, targets)
-                } catch let reason as Reason {
-                    throw PresentationScriptError.slot(name: target.name, reason: reason)
-                }
-                targets.append(target)
+                try Self.naming(target.name) { try add(target, value: nil) }
             case "part":
                 guard let part = try? decoder.decode(CarriedPart.self, from: body), let data = part.data else {
                     throw reader.failure(.malformedDirective)
@@ -136,7 +136,7 @@ extension PresentationScript {
         if let unbound = parameters.first(where: { !slotNames.contains($0) }) { throw reader.failure(.unboundSlot(unbound)) }
         try reader.expect("}")
 
-        if try reader.next() == "let presentation = makePresentation(" {
+        if try reader.next() == "let \(Format.constant) = \(Format.function)(" {
             while let line = try reader.item(until: ")") {
                 guard let colon = line.range(of: ": ") else { throw reader.unexpected }
                 let name = String(line[..<colon.lowerBound])
@@ -144,7 +144,7 @@ extension PresentationScript {
                 guard let value = Self.unquoted(line[colon.upperBound...]) else { throw reader.failure(.malformedString) }
                 values[name] = value
             }
-        } else if reader.line != "let presentation = makePresentation()" {
+        } else if reader.line != "let \(Format.constant) = \(Format.function)()" {
             throw reader.unexpected
         }
         if let missing = parameters.first(where: { values[$0] == nil }) { throw reader.failure(.missingValue(missing)) }
@@ -162,8 +162,8 @@ extension PresentationScript {
             lines = source.utf8.split(separator: 10, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
         }
 
-        func failure(_ reason: PresentationScriptError.ScriptReason) -> PresentationScriptError { .script(line: number, reason: reason) }
-        var unexpected: PresentationScriptError { failure(.unexpectedLine) }
+        func failure(_ reason: ScriptReason) -> Failure { .script(line: number, reason: reason) }
+        var unexpected: Failure { failure(.unexpectedLine) }
 
         private mutating func advance(directives: Bool) throws -> Bool {
             while number < lines.count {
