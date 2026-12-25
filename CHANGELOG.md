@@ -14,6 +14,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `OPCScript`, a third library product: the part of a script that is the same for every OPC document (`PackageParts`, `XMLRangeTree`, the script's form, rendering and comparing). `PPTXScript` is built on it, and it is meant for workbooks in che-excel-mcp as well (PsychQuant/macdoc#244).
 - `Shape.transformSource` / `Picture.transformSource: TransformSource` (read-only): `.explicit` when the slide has its own `a:xfrm` or the element was built or moved in code, `.inherited` when the values come from the layout or master, `.missing` when none of them has any.
 - `Slide.isHidden`: whether the slide is skipped when presenting (`show="0"`), read and written (PsychQuant/pptx-swift#27).
+- `TextRunProperties.eastAsianFontName`: the East Asian typeface of a run, written as `<a:ea>` after `<a:latin>` and read back (#19). A run of mixed Chinese and Latin text needs both; with only `fontName`, CJK glyphs fall back to the theme font.
+- `PptxReader` reads the text frame insets (`lIns`／`tIns`／`rIns`／`bIns` → `BodyProperties.margins`) and autofit (`a:normAutofit` → `.shrinkText`, `a:noAutofit` → `.noAutoFit`) (#19).
+
+### Changed
+
+- `PptxWriter` writes `TextBody.bodyProperties` (#19): `wrap`, the four insets, `anchor` and the autofit child (`.shrinkText` → `<a:normAutofit/>`, `.noAutoFit` → `<a:noAutofit/>`; `.normal` writes none). It always wrote a bare `<a:bodyPr/>` before, so a file whose text frames carry `wrap`／`anchor` now keeps them through a read and write, and a text box built in code with these fields set gains them in its output. Default properties still produce `<a:bodyPr/>`.
 
 ### Fixed
 
@@ -23,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A run that holds only white space is no longer read as an empty run, which joined the words around it; the same goes for elements kept as raw XML (#27).
 - Only pictures that a slide shows are written to `ppt/media/`. A deleted slide's pictures, and those of the source's master and layouts, which were already unreachable, used to stay in the file (#27).
 - A placeholder without its own `a:xfrm` was read as 0,0,0,0 and written back as an explicit 0 × 0 box, so it disappeared from the slide after a save (PsychQuant/pptx-swift#24, PsychQuant/macdoc#291). `PptxReader` now takes the position, size, rotation and flips of such a `p:sp`/`p:pic` from the matching placeholder of the slide's layout, or of its master when the layout leaves it open, and `PptxWriter` writes them out (the layout it generates is blank, so there is nothing left to inherit from). A shape or picture with no transform anywhere is written without an `<a:xfrm>` until it is given one.
+- The slide master `PptxWriter` writes now has the required `<p:clrMap>` (#20). Without it PowerPoint repaired every file the writer produced on open (the window title shows "Repaired"; an automated open stops at the repair dialog). LibreOffice and python-pptx read such files without complaint, which is why nothing caught it.
 
 ## [0.6.0] - 2026-09-25
 
