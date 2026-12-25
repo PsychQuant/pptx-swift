@@ -224,34 +224,102 @@ struct PreservedRelationshipRoundTripTests {
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
-    /// 舊式 OLE：`p:oleObj spid` 指的是 VML 繪圖 part 裡的圖形，投影片與它之間的
-    /// relationship 沒有任何屬性寫出 Id。即使 `r:id` 本身帶得走，也照舊拒絕。
-    @Test func `A legacy OLE object that depends on a VML shape id is still refused`() throws {
-        let ole = Probe.graphicFrame(
-            id: 32, name: "Object 1", uri: "http://schemas.openxmlformats.org/presentationml/2006/ole",
-            body: "<p:oleObj spid=\"_x0000_s1026\" name=\"Worksheet\" r:id=\"rId14\" imgW=\"100\" imgH=\"100\" progId=\"Excel.Sheet.12\"><p:embed/></p:oleObj>")
-        let source = Probe.Source(
-            shapeTreeXML: ole,
-            relationships: [
-                Probe.Relationship(id: "rId14", type: Probe.nsR + "/oleObject", target: "../embeddings/oleObject1.bin"),
-                Probe.Relationship(id: "rId21", type: Probe.nsR + "/vmlDrawing", target: "../drawings/vmlDrawing1.vml"),
-            ],
-            parts: [
-                Probe.Part(name: "ppt/embeddings/oleObject1.bin", data: Data([0xD0, 0xCF, 0x11, 0xE0]), contentType: nil),
-                Probe.Part(name: "ppt/drawings/vmlDrawing1.vml", data: Data("<xml/>".utf8), contentType: nil),
-            ],
-            defaults: ["bin": "application/vnd.openxmlformats-officedocument.oleObject",
-                       "vml": "application/vnd.openxmlformats-officedocument.vmlDrawing"])
+    // MARK: - 舊式 OLE（spid 與 VML 繪圖 part）
+
+    /// 舊式 OLE：`p:oleObj spid` 指的是 VML 繪圖 part 裡 `id` 相同的圖形，投影片與那個
+    /// part 之間的 vmlDrawing relationship 沒有任何屬性寫出 Id。它跟著 OLE 物件一起
+    /// 保留：VML part、它自己指向預覽圖的 relationship、預覽圖都原樣寫回。
+    @Test func `A legacy OLE object keeps the VML drawing its spid names`() throws {
+        try Self.roundTrip(Probe.legacyOLE(), label: "rel16-legacy-ole")
+    }
+
+    /// 投影片沒有 vmlDrawing relationship，或它的 VML part 裡沒有那個圖形：`spid`
+    /// 指不到東西，寫出去 PowerPoint 找不到圖形，照舊拒絕（即使 `r:id` 本身帶得走）。
+    @Test(arguments: [false, true])
+    func `A legacy OLE object whose VML shape cannot be found is still refused`(withDrawing: Bool) throws {
+        let source = Probe.legacyOLE(drawingShapeId: "_x0000_s9999", withDrawing: withDrawing)
         let pres = try Probe.read(source)
         let blocker = try #require(pres.writeBlockers.first)
         #expect(pres.writeBlockers.count == 1)
         #expect(blocker.element == .embeddedObject(.oleObject))
         #expect(blocker.reason == .relationshipReference(part: .wholeElement, attributes: ["r:id"]))
-        #expect(blocker.description.contains("OLE 內嵌物件 id=32") && blocker.description.contains("spid"), "\(blocker.description)")
-        let url = TemporaryPPTX.url("rel16-legacy-ole")
+        #expect(blocker.description.contains("OLE 內嵌物件 id=32") && blocker.description.contains("_x0000_s1026")
+            && blocker.description.contains("VML"), "\(blocker.description)")
+        let url = TemporaryPPTX.url("rel16-legacy-ole-refused")
         defer { try? FileManager.default.removeItem(at: url) }
         #expect(throws: PPTXError.self) { try PptxWriter.write(pres, to: url) }
         #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    /// VML 繪圖 part 帶不走（不在 `preservedParts` 裡）時，OLE 物件也帶不走。
+    @Test func `A legacy OLE object is refused when its VML drawing part is gone`() throws {
+        var pres = try Probe.read(Probe.legacyOLE())
+        #expect(pres.writeBlockers.map(\.description) == [])
+        let drawing = try #require(pres.preservedParts.first { $0.name == "ppt/drawings/vmlDrawing1.vml" })
+        pres.preservedParts.removeAll { $0.name == drawing.name }
+        // 讀檔時記下的 relationship 還在，但圖形所在的 part 不見了：spid 對不上任何 part。
+        let blocker = try #require(pres.writeBlockers.first)
+        #expect(pres.writeBlockers.count == 1)
+        #expect(blocker.reason == .relationshipReference(part: .wholeElement, attributes: ["r:id"]))
+        #expect(blocker.description.contains("_x0000_s1026"), "\(blocker.description)")
+    }
+
+    /// 刪掉 OLE 物件之後，VML 繪圖 part、它的預覽圖與內嵌物件都不寫出。
+    @Test func `Deleting the legacy OLE object drops its VML drawing and preview image`() throws {
+        var pres = try Probe.read(Probe.legacyOLE())
+        pres.slides[0].elements.removeAll { element in
+            if case .raw = element { return true }
+            return false
+        }
+        #expect(pres.writeBlockers.map(\.description) == [])
+        try TemporaryPPTX.written(pres, "rel16-legacy-ole-deleted") { url in
+            let package = try PackageInspector(url)
+            defer { package.cleanup() }
+            #expect(try package.integrityViolations() == [])
+            #expect(try Probe.addedPartNames(in: package) == [])
+            #expect(try Probe.mediaPartNames(in: package) == ["ppt/media/\(PictureProbePackage.mediaFileName)"])
+        }
+    }
+
+    /// 真實檔案：`header.pptx`（PowerPoint 2007 的 OLE 寫法，三張投影片各有一個
+    /// `p:oleObj spid`）。OLE 物件不再是 blocker；存得了檔時，每張投影片的 VML
+    /// 繪圖 part 與內嵌物件都與來源位元組相同，投影片的 rels 仍然指著它們。
+    @Test func `The OLE objects of header dot pptx are carried with their VML drawings`() throws {
+        let fixture = try #require(RealFileTests.fixturePath("header.pptx"))
+        let pres = try PptxReader.read(from: fixture)
+        let relationshipBlockers = pres.writeBlockers.filter {
+            if case .relationshipReference = $0.reason, case .embeddedObject(.oleObject)? = $0.element { return true }
+            return false
+        }
+        #expect(relationshipBlockers.map(\.description) == [])
+
+        let source = try PackageInspector(fixture)
+        defer { source.cleanup() }
+        let drawings = try source.partNames().filter { $0.hasPrefix("ppt/drawings/") && $0.hasSuffix(".vml") }
+        let embeddings = try source.partNames().filter { $0.hasPrefix("ppt/embeddings/") }
+        #expect(drawings.count == 3 && embeddings.count == 3, "fixture assumption: \(drawings) \(embeddings)")
+        for name in drawings + embeddings {
+            let kept = try #require(pres.preservedParts.first { $0.name == name }, "\(name) 沒有讀進 preservedParts")
+            #expect(try kept.data == Data(contentsOf: source.root.appendingPathComponent(name)))
+        }
+
+        // 這個檔案若還有別種 blocker（與 #16 無關），就只檢查到這裡。
+        guard pres.writeBlockers.isEmpty else { return }
+        try TemporaryPPTX.written(pres, "rel16-header") { url in
+            let package = try PackageInspector(url)
+            defer { package.cleanup() }
+            #expect(try Probe.integrityViolations(package) == [])
+            for name in drawings + embeddings {
+                #expect((try? Data(contentsOf: package.root.appendingPathComponent(name)))
+                    == (try? Data(contentsOf: source.root.appendingPathComponent(name))), "\(name) 的內容")
+                #expect(try package.contentType(of: name) == source.contentType(of: name), "\(name) 的 content type")
+            }
+            let writtenSlides = try package.partNames().filter { $0.hasPrefix("ppt/slides/slide") }
+            let withDrawing = try writtenSlides.filter { slide in
+                try package.relationships(of: slide).contains { $0.type == Probe.vmlDrawingType }
+            }
+            #expect(withDrawing.count == 3, "\(withDrawing)")
+        }
     }
 
     /// 音訊／影片（#5）不受 #16 影響：仍然是 `unsupportedMedia`，仍然拒絕存檔。

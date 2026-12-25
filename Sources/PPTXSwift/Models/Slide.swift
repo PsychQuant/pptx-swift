@@ -21,8 +21,9 @@ public struct Slide {
     /// （PsychQuant/pptx-swift#16）。`PptxReader` 讀檔時，把投影片 XML 裡引用到的
     /// relationship（typed 圖片自己的 `a:blip` 除外，那是 writer 配置的）記在這裡，
     /// 連同它們指到的 part（`Presentation.preservedParts`）與 media
-    /// （`Presentation.images`）；SmartArt 的資料 part 指名的 drawing relationship
-    /// 也在內。指向 pptx-swift 會重新產生的 part（另一張投影片、版面配置……）或
+    /// （`Presentation.images`）；SmartArt 的資料 part 指名的 drawing relationship，
+    /// 以及舊式 OLE 物件（`p:oleObj spid`）的圖形所在的 VML 繪圖 part 的
+    /// vmlDrawing relationship 也在內——這兩種沒有任何屬性寫出它們的 Id。指向 pptx-swift 會重新產生的 part（另一張投影片、版面配置……）或
     /// 找不到目標的 relationship 不記錄。
     ///
     /// `PptxWriter` 只寫出其中仍被這張投影片的原樣片段引用的項目，並讓自己配的

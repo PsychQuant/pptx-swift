@@ -158,6 +158,40 @@ enum RelationshipProbePackage {
             defaults: ["xlsx": workbookContentType])
     }
 
+    static let vmlDrawingType = nsR + "/vmlDrawing"
+    static let oleObjectContentType = "application/vnd.openxmlformats-officedocument.oleObject"
+    static let vmlContentType = "application/vnd.openxmlformats-officedocument.vmlDrawing"
+
+    /// VML 繪圖 part：一個 `id` 為 `shapeId` 的圖形，預覽圖是它自己的 `rId1`。
+    static func vmlDrawing(shapeId: String) -> Data {
+        Data(("<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\">"
+            + "<o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"1\"/></o:shapelayout>"
+            + "<v:shape id=\"\(shapeId)\" type=\"#_x0000_t75\" style='position:absolute;left:10pt;top:10pt'>"
+            + "<v:imagedata o:relid=\"rId1\" o:title=\"\"/></v:shape></xml>").utf8)
+    }
+
+    /// 舊式 OLE 物件（PowerPoint 2007 的寫法，`header.pptx` 就是這樣）：
+    /// `p:oleObj spid` 指向 VML 繪圖 part 裡的圖形。投影片的 vmlDrawing relationship
+    /// （`rId21`）沒有任何屬性引用；VML part 有自己的 relationship 指向預覽圖。
+    /// `drawingShapeId` 是 VML 裡那個圖形的 `id`，預設與 `spid` 相同。
+    static func legacyOLE(drawingShapeId: String = "_x0000_s1026", withDrawing: Bool = true) -> Source {
+        let ole = graphicFrame(
+            id: 32, name: "Object 1", uri: "http://schemas.openxmlformats.org/presentationml/2006/ole",
+            body: "<p:oleObj spid=\"_x0000_s1026\" name=\"Worksheet\" r:id=\"rId14\" imgW=\"100\" imgH=\"100\" progId=\"Excel.Sheet.12\"><p:embed/></p:oleObj>")
+        var source = Source(
+            shapeTreeXML: ole,
+            relationships: [Relationship(id: "rId14", type: nsR + "/oleObject", target: "../embeddings/oleObject1.bin")],
+            parts: [Part(name: "ppt/embeddings/oleObject1.bin", data: Data([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1]), contentType: nil)],
+            defaults: ["bin": oleObjectContentType, "vml": vmlContentType])
+        if withDrawing {
+            source.relationships.append(Relationship(id: "rId21", type: vmlDrawingType, target: "../drawings/vmlDrawing1.vml"))
+            source.parts.append(Part(name: "ppt/drawings/vmlDrawing1.vml", data: vmlDrawing(shapeId: drawingShapeId), contentType: nil,
+                                     relationships: [Relationship(id: "rId1", type: imageType, target: "../media/ole-preview.png")]))
+            source.media["ole-preview.png"] = png(11)
+        }
+        return source
+    }
+
     /// SmartArt：`dgm:relIds` 的四個 Id，加上資料 part 以 `dataModelExt relId` 指名的
     /// drawing relationship（`drawingId`）——投影片 XML 裡沒有任何屬性引用它。
     static func smartArt(drawingId: String = "rId6") -> Source {
@@ -327,13 +361,13 @@ enum RelationshipProbePackage {
             .map { text.substring(with: $0.range(at: 1)) }
     }
 
-    /// `PackageInspector.integrityViolations()`，但不含規則 8（「`r:` 屬性只能出現在
-    /// 圖片自己的 blip 上」）：#16 之後，原樣片段帶著自己的 relationship 一起寫出，
-    /// 這些引用是否有效改由 `verify` 逐一核對。其餘規則（每個 part 都有 content
-    /// type、rels 沒有重複的 Id、內部 relationship 的目標存在、投影片裡每個 `r:`
-    /// 引用都有定義、blip 的 `r:embed` 是 image relationship）照舊。
+    /// `PackageInspector.integrityViolations`，不含規則 8（「`r:` 屬性只能出現在圖片
+    /// 自己的 blip 上」）：#16 之後，原樣片段帶著自己的 relationship 一起寫出，這些
+    /// 引用是否有效改由 `verify` 逐一核對。其餘規則（每個 part 都有 content type、
+    /// rels 沒有重複的 Id、內部 relationship 的目標存在、投影片裡每個 `r:` 引用都有
+    /// 定義、blip 的 `r:embed` 是 image relationship）照舊。
     static func integrityViolations(_ package: PackageInspector) throws -> [String] {
-        try package.integrityViolations().filter { !$0.hasSuffix("is not on a picture's own blip") }
+        try package.integrityViolations(allowingPreservedReferences: true)
     }
 
     /// 核對 `relationships`（來源檔 `sourcePart` 的 relationship）都原封不動地出現在

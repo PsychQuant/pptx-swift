@@ -210,7 +210,15 @@ struct PackageInspector {
     ///    happens to name a relationship the writer allocated for something
     ///    else (#12 review C1: a picture-filled shape showed a different
     ///    picture after a round trip).
-    func integrityViolations() throws -> [String] {
+    ///
+    /// Rule 8 is skipped with `allowingPreservedReferences`: since
+    /// PsychQuant/pptx-swift#16 a passthrough fragment is written together
+    /// with the relationships it refers to, under their original Ids, so such
+    /// a package has `r:` references outside pictures on purpose. The package
+    /// alone cannot tell a carried reference from a stale one; tests of those
+    /// packages check each reference against the source instead
+    /// (`RelationshipProbePackage.verify`). Rule 4 still applies to them.
+    func integrityViolations(allowingPreservedReferences: Bool = false) throws -> [String] {
         var findings: [String] = []
         let parts = try partNames()
         let partSet = Set(parts)
@@ -249,7 +257,7 @@ struct PackageInspector {
             for reference in try relationshipReferences(in: part) where byId[reference] == nil {
                 findings.append("\(part) references undefined relationship \(reference)")
             }
-            for stray in try strayRelationshipReferences(in: part) {
+            for stray in try strayRelationshipReferences(in: part) where !allowingPreservedReferences {
                 findings.append("\(part) \(stray) is not on a picture's own blip")
             }
             for embed in try blipEmbeds(in: part).compactMap({ $0 }) {

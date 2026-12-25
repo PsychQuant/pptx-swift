@@ -37,8 +37,9 @@ public struct WriteBlocker: Equatable, CustomStringConvertible {
         ///   下去）；
         /// - 保留的 part 名稱不能安全寫出，或與 pptx-swift 自己寫的 part 相同；
         /// - 片段裡有帶 `spid` 屬性的元素（舊式 OLE／控制項：它指的是 VML 繪圖
-        ///   part 裡的圖形，投影片與那個 part 之間的 relationship 沒有任何屬性
-        ///   寫出 Id，無從保留）。
+        ///   part 裡 `id` 相同的圖形，投影片與那個 part 之間的 relationship 沒有
+        ///   任何屬性寫出 Id），而這張投影片保留的 vmlDrawing relationship 裡
+        ///   沒有一個指到含有那個圖形的 part，或那個 relationship 帶不走。
         ///
         /// `attributes` 是帶不走的那些引用的屬性名稱；是哪一個 Id、為什麼帶不走，
         /// 在 `WriteBlocker.detail`。
@@ -530,15 +531,17 @@ enum WriteBlockerScan {
     ) -> (reason: WriteBlocker.Reason, detail: String?)? {
         do {
             let found = try examine(fragment)
-            guard !found.relationshipAttributes.isEmpty else { return nil }
+            guard !found.relationshipAttributes.isEmpty || !found.legacyShapeIds.isEmpty else { return nil }
             var names: [String] = []
             var problems: [String] = []
-            if found.hasLegacyShapeId {
-                // 舊式 OLE／控制項：`spid` 指的是 VML 繪圖 part 裡的圖形，那個
-                // relationship 沒有 Id 可以保留。整段都帶不走。
+            // 舊式 OLE／控制項：`spid` 指的是 VML 繪圖 part 裡的圖形。那個 part 與
+            // 投影片之間的 relationship 帶得走時（見 `PreservedLegacyDrawing`），
+            // 片段照一般的引用處理；帶不走時整段都帶不走。
+            let shapeProblems = found.legacyShapeIds.compactMap { relationships.problem(ofLegacyShapeId: $0) }
+            if !shapeProblems.isEmpty {
                 names = found.relationshipAttributes.map(\.name)
-                problems = ["片段裡有帶 spid 屬性的元素（舊式 OLE 物件或控制項），它靠投影片與 VML 繪圖 part 之間、"
-                    + "沒有寫出 Id 的 relationship 找到圖形，pptx-swift 無法保留那個 relationship"]
+                if names.isEmpty { names = ["spid"] }
+                for problem in shapeProblems where !problems.contains(problem) { problems.append(problem) }
             } else {
                 for attribute in found.relationshipAttributes {
                     guard let problem = relationships.problem(ofReferenceTo: attribute.value) else { continue }
@@ -602,13 +605,14 @@ enum WriteBlockerScan {
         /// 每一個 relationships 命名空間的屬性：名稱與值（引用的 Id）。元素依文件
         /// 順序，同一個元素的屬性依名稱。
         var relationshipAttributes: [(name: String, value: String)] = []
-        /// 片段裡有沒有帶 `spid` 屬性（沒有命名空間）的元素：`p:oleObj`／
-        /// `p:control` 的舊式寫法，指向 VML 繪圖 part 裡的圖形。
-        var hasLegacyShapeId = false
+        /// 片段裡每一個 `spid` 屬性（沒有命名空間）的值，依文件順序、不重複：
+        /// `p:oleObj`／`p:control` 的舊式寫法，指向 VML 繪圖 part 裡 `id` 相同的
+        /// 圖形。
+        var legacyShapeIds: [String] = []
     }
 
     /// `inspect` 的完整版：同樣的核對，回傳每個 relationship 屬性的名稱與值，以及
-    /// 片段是否含 `spid`（#16）。
+    /// 片段裡的 `spid`（#16）。
     static func examine(_ fragment: PassthroughFragment) throws -> FragmentReferences {
         let wrapped = "<pptx-swift-fragment"
             + " xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\""
@@ -639,7 +643,10 @@ enum WriteBlockerScan {
             var found = FragmentReferences()
             for element in try document.nodes(forXPath: "//*[@*]") {
                 let attributes = try element.nodes(forXPath: "@*")
-                if attributes.contains(where: { $0.name == "spid" }) { found.hasLegacyShapeId = true }
+                for attribute in attributes where attribute.name == "spid" {
+                    let shapeId = attribute.stringValue ?? ""
+                    if !found.legacyShapeIds.contains(shapeId) { found.legacyShapeIds.append(shapeId) }
+                }
                 // 同一個元素的屬性沒有固定順序，各次解析可能不同；排序讓訊息每次都一樣。
                 found.relationshipAttributes += attributes
                     .filter { relationshipNamespaces.contains($0.uri ?? "") }

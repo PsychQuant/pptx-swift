@@ -100,7 +100,8 @@ struct PictureRelationshipWriteTests {
             try TemporaryPPTX.written(original, "rt") { url in
                 let package = try PackageInspector(url)
                 defer { package.cleanup() }
-                let violations = try package.integrityViolations()
+                let violations = try package.integrityViolations(
+                    allowingPreservedReferences: RealFileTests.filesWithPreservedReferences.contains(file))
                 #expect(violations == [], "\(file)")
 
                 let reread = try PptxReader.read(from: url)

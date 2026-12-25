@@ -87,8 +87,8 @@ public struct PptxWriter {
     /// 這樣就不會再有 #12 審查實測到的情況（形狀的圖片填色 `rId2` 被 writer 配給
     /// 同一張投影片上的圖片，形狀顯示成另一張圖）。不採「重新配號並改寫片段」，
     /// 理由見 `PreservedRelationship`。只有帶不走的引用才拒絕：沒有對應的項目、
-    /// 項目指到的 part／media 不在簡報裡、part 名稱不能安全寫出、或舊式的 `spid`
-    /// OLE（見 `WriteBlocker.Reason.relationshipReference`）。
+    /// 項目指到的 part／media 不在簡報裡、part 名稱不能安全寫出、或舊式 OLE 的 `spid`
+    /// 指的圖形找不到 VML 繪圖 part（見 `WriteBlocker.Reason.relationshipReference`）。
     private static func validateSupportedContent(
         _ presentation: Presentation, preserved: PreservedContentPlan
     ) throws {

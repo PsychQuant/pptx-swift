@@ -24,17 +24,22 @@ struct RealFileTests {
     /// 分支條件跟被測的欄位是同一份資料而悄悄通過（Codex R1 MEDIUM）。
     static let expectedUnsupportedMediaFiles: Set<String> = ["audio.pptx"]
 
-    /// 已知含引用 relationship 的未建模元素、因此整份無法存檔的 fixture，以及
-    /// 該元素的 `cNvPr/@id`。`header.pptx`／`comment.pptx` 在投影片 1、8、11 各有
-    /// 一個內嵌 OLE 物件（`p:graphicFrame` → `p:oleObj r:id`）：
+    /// 已知含「引用的 relationship 帶不走」的未建模元素、因此整份無法存檔的 fixture，
+    /// 以及該元素的 `cNvPr/@id`。與 `expectedUnsupportedMediaFiles` 同理，分支條件用
+    /// 獨立宣告的清單，並斷言與 `Presentation.writeBlockers` 完全一致。
+    ///
+    /// 目前是空的。`header.pptx`／`comment.pptx` 在投影片 1、8、11 各有一個內嵌 OLE
+    /// 物件（`p:graphicFrame` → `p:oleObj spid r:id`，id 584709、681987、676869）：
     /// PsychQuant/pptx-swift#15 之前它被讀成沒有表格的 typed graphicFrame，存檔時
-    /// 被靜默刪除；現在讀成 `.raw`，撞上 relationship 防護而拒絕存檔。與
-    /// `expectedUnsupportedMediaFiles` 同理，分支條件用獨立宣告的清單，並斷言與
-    /// `Presentation.writeBlockers` 完全一致。
-    static let expectedRelationshipBlockedFiles: [String: Set<Int>] = [
-        "header.pptx": [584709, 681987, 676869],
-        "comment.pptx": [584709, 681987, 676869],
-    ]
+    /// 被靜默刪除；#15 之後讀成 `.raw`，撞上 relationship 防護而拒絕存檔；#16 之後
+    /// 它引用的 relationship、內嵌物件與 `spid` 指的 VML 繪圖 part 一起保留，這兩個
+    /// 檔案可以整份存檔，下面的 round trip 測試連 OLE 物件一起驗證。
+    static let expectedRelationshipBlockedFiles: [String: Set<Int>] = [:]
+
+    /// 寫出後帶著保留的 relationship（`r:` 引用不只在圖片自己的 blip 上）的 fixture：
+    /// 上面說的兩個 OLE 檔案。檢查寫出的套件時，只有這些檔案放寬
+    /// `PackageInspector.integrityViolations` 的規則 8；其他 fixture 照舊從嚴。
+    static let filesWithPreservedReferences: Set<String> = ["header.pptx", "comment.pptx"]
 
     /// 核對 `pres` 的 relationship 類拒絕原因與 `expectedRelationshipBlockedFiles`
     /// 一致、`PptxWriter.write` 確實拒絕，然後回傳移除這些元素後的簡報，讓

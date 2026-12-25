@@ -425,16 +425,28 @@ public struct PptxReader {
     ///    part，或找不到目標的不記——那樣的引用存檔時照舊被拒絕。
     /// 3. 指到 SmartArt 的資料 part 時，資料 part 以 `dataModelExt relId` 指名的
     ///    drawing relationship 也記下來。
+    /// 4. 投影片裡有帶 `spid` 的元素（舊式 OLE 物件）時，投影片的 vmlDrawing
+    ///    relationship 也記下來：`spid` 指的圖形在那個 part 裡。
     private static func preservedRelationships(
         ofSlide xml: XMLDocument, at slidePartPath: String, relationships: [Rel],
         packageRoot: URL, contentTypes: ContentTypes, into store: inout PreservedPartStore
     ) -> [PreservedRelationship] {
         var referenced = Set<String>()
+        var hasLegacyShapeId = false
         for node in (try? xml.nodes(forXPath: "//*[@*]")) ?? [] {
             guard let element = node as? XMLElement, !PptxWriter.isWriterOwnedPictureBlip(element) else { continue }
-            for attribute in element.attributes ?? []
-            where WriteBlockerScan.relationshipNamespaces.contains(attribute.uri ?? "") {
+            for attribute in element.attributes ?? [] {
+                if attribute.name == "spid" { hasLegacyShapeId = true }
+                guard WriteBlockerScan.relationshipNamespaces.contains(attribute.uri ?? "") else { continue }
                 if let value = attribute.stringValue, !value.isEmpty { referenced.insert(value) }
+            }
+        }
+        // 舊式 OLE（`p:oleObj spid`）：圖形在 VML 繪圖 part 裡，投影片的 vmlDrawing
+        // relationship 沒有任何屬性寫出 Id，照類型全部記下來。寫出時只寫 spid 還
+        // 對得上的那些（`PreservedLegacyDrawing`）。
+        if hasLegacyShapeId {
+            for rel in relationships where PreservedLegacyDrawing.isDrawingRelationship(type: rel.typeURI) {
+                referenced.insert(rel.id)
             }
         }
         guard !referenced.isEmpty else { return [] }

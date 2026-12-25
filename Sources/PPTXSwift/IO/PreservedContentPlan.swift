@@ -11,7 +11,10 @@ import Foundation
 /// 2. 引用到 SmartArt 資料 part（`diagramData` relationship）時，資料 part 以
 ///    `dataModelExt relId` 指名的那個 Id 也算被引用——投影片 XML 裡沒有任何屬性
 ///    提到它，但少了它 SmartArt 的 drawing 快取就斷了。
-/// 3. 要寫出的 part 是從這些 relationship 出發、沿著各 part 自己的 relationship
+/// 3. 片段裡有帶 `spid` 的元素（舊式 OLE 物件）時，這張投影片保留的 vmlDrawing
+///    relationship 之中，指到的 VML 繪圖 part 含有那個圖形的也算被引用——同樣
+///    沒有任何屬性提到它的 Id（`PreservedLegacyDrawing`）。
+/// 4. 要寫出的 part 是從這些 relationship 出發、沿著各 part 自己的 relationship
 ///    走得到的全部；要寫出的 media 是沿途指到的全部。
 ///
 /// 元素被刪掉之後，它引用的 relationship、part 與 media 都不在這份結果裡，也就
@@ -26,12 +29,23 @@ struct PreservedContentPlan {
         var avoidedIds: Set<String> = []
         /// 每個被引用、但帶不走的 Id，以及原因。
         fileprivate(set) var problems: [String: String] = [:]
+        /// 片段裡每個 `spid` 指的 VML 圖形帶不走的原因（以 `spid` 的值為鍵）。
+        fileprivate(set) var legacyShapeProblems: [String: String] = [:]
 
         /// `id` 這個引用為什麼帶不走；帶得走時為 `nil`。
         func problem(ofReferenceTo id: String) -> String? {
             if id.isEmpty { return "relationship 屬性的值是空的" }
             return problems[id]
         }
+
+        /// 片段裡 `spid="…"` 指的 VML 圖形為什麼帶不走；帶得走時為 `nil`。預設
+        /// （什麼都沒有保留）是帶不走。
+        func problem(ofLegacyShapeId shapeId: String) -> String? {
+            if let problem = legacyShapeProblems[shapeId] { return problem }
+            return carriedLegacyShapeIds.contains(shapeId) ? nil : PreservedLegacyDrawing.missingShapeProblem(shapeId)
+        }
+        /// 找得到 VML 繪圖 part、而且那個 relationship 帶得走的 `spid`。
+        fileprivate(set) var carriedLegacyShapeIds: Set<String> = []
     }
 
     /// 每張投影片一筆，順序與 `Presentation.slides` 相同。
@@ -56,13 +70,19 @@ struct PreservedContentPlan {
         // 1. 每張投影片引用的 Id 與要寫的 relationship。
         var slides: [SlideRelationships] = []
         var referencedIdsBySlide: [[String]] = []
+        // 每張投影片：片段裡的 spid → 指到含有那個圖形的 VML 繪圖 part 的 relationship Id。
+        var legacyDrawingIdsBySlide: [[String: [String]]] = []
         for slide in presentation.slides {
             var referenced: [String] = []
             var seen = Set<String>()
+            var legacyShapeIds: [String] = []
             for fragment in slide.elements.flatMap(\.passthroughFragments) {
                 guard let found = try? WriteBlockerScan.examine(fragment) else { continue }
                 for attribute in found.relationshipAttributes where seen.insert(attribute.value).inserted {
                     referenced.append(attribute.value)
+                }
+                for shapeId in found.legacyShapeIds where !legacyShapeIds.contains(shapeId) {
+                    legacyShapeIds.append(shapeId)
                 }
             }
             var avoided = Set(referenced.map { $0.lowercased() })
@@ -78,6 +98,21 @@ struct PreservedContentPlan {
                     companions.append(drawingId)
                 }
             }
+            // 舊式 OLE：spid 指的圖形所在的 VML 繪圖 part。
+            var legacyDrawingIds: [String: [String]] = [:]
+            for shapeId in legacyShapeIds {
+                let ids = slide.preservedRelationships.filter { entry in
+                    guard PreservedLegacyDrawing.isDrawingRelationship(type: entry.type),
+                          case .part(let name) = entry.target, let part = partsByName[name] else { return false }
+                    return PreservedLegacyDrawing.contains(shapeId: shapeId, inDrawingPart: part.data)
+                }.map(\.id)
+                legacyDrawingIds[shapeId] = ids
+                for id in ids {
+                    avoided.insert(id.lowercased())
+                    if !seen.contains(id), !companions.contains(id) { companions.append(id) }
+                }
+            }
+            legacyDrawingIdsBySlide.append(legacyDrawingIds)
             let inUse = seen.union(companions)
             var written = Set<String>()
             let relationships = slide.preservedRelationships.filter { inUse.contains($0.id) && written.insert($0.id).inserted }
@@ -204,6 +239,17 @@ struct PreservedContentPlan {
                       let problem = slides[index].problems[drawingId] else { continue }
                 slides[index].problems[entry.id] = "它的資料 part 指名的 drawing relationship 帶不走：\(problem)"
             }
+            // 舊式 OLE：spid 指的圖形找不到 VML 繪圖 part，或那個 relationship 帶不走。
+            for (shapeId, ids) in legacyDrawingIdsBySlide[index] {
+                if ids.isEmpty {
+                    slides[index].legacyShapeProblems[shapeId] = PreservedLegacyDrawing.missingShapeProblem(shapeId)
+                } else if let problem = ids.lazy.compactMap({ slides[index].problems[$0] }).first {
+                    slides[index].legacyShapeProblems[shapeId] =
+                        "spid「\(shapeId)」指的圖形所在的 VML 繪圖 part 帶不走：\(problem)"
+                } else {
+                    slides[index].carriedLegacyShapeIds.insert(shapeId)
+                }
+            }
         }
         self.slides = slides
     }
@@ -289,6 +335,44 @@ enum PreservedDiagram {
             }
             return nil
         }
+    }
+}
+
+/// 舊式 OLE 物件（`<p:oleObj spid="_x0000_s1026" r:id="…">`，PowerPoint 2007 的
+/// 寫法，新版也寫在 `mc:Choice Requires="v"` 裡）與投影片之間那個不經由 `r:` 屬性
+/// 的連結：`spid` 是 VML 繪圖 part（`ppt/drawings/vmlDrawingN.vml`）裡某個圖形的
+/// `id`，那個 part 掛在投影片的 vmlDrawing relationship 上，投影片 XML 裡沒有任何
+/// 屬性寫出它的 Id。
+enum PreservedLegacyDrawing {
+    /// `…/relationships/vmlDrawing`（Transitional 與 Strict 的結尾相同）。
+    static func isDrawingRelationship(type: String) -> Bool {
+        type.hasSuffix("/vmlDrawing")
+    }
+
+    /// VML 繪圖 part 裡有沒有 `id`（或 `o:spid`）是 `shapeId` 的元素。VML 能當 XML
+    /// 解析時逐一比對屬性；不能時（有些程式寫出的 VML 不是合法的 XML）退而比對
+    /// 帶引號的字串。
+    static func contains(shapeId: String, inDrawingPart data: Data) -> Bool {
+        guard !shapeId.isEmpty else { return false }
+        if let document = try? XMLDocument(data: data) {
+            return withExtendedLifetime(document) {
+                for node in (try? document.nodes(forXPath: "//*[@*]")) ?? [] {
+                    guard let element = node as? XMLElement else { continue }
+                    let matches = (element.attributes ?? []).contains { attribute in
+                        (attribute.name == "id" || attribute.localName == "spid") && attribute.stringValue == shapeId
+                    }
+                    if matches { return true }
+                }
+                return false
+            }
+        }
+        let text = String(decoding: data, as: UTF8.self)
+        return text.contains("\"\(shapeId)\"") || text.contains("'\(shapeId)'")
+    }
+
+    static func missingShapeProblem(_ shapeId: String) -> String {
+        "片段裡 spid「\(shapeId)」指的是 VML 繪圖 part 裡的圖形（舊式 OLE 物件或控制項），"
+            + "但這張投影片的 preservedRelationships 沒有指到含有那個圖形的 VML 繪圖 part 的 vmlDrawing relationship"
     }
 }
 
