@@ -898,11 +898,12 @@ public struct PptxWriter {
         // 用同一組 helper。幾何以外的每一段只在有值時才多寫一行，`p:style` 也是，
         // 所以程式建出來的圖片（`rect`、其餘皆 nil）寫出的 `p:pic` 與以前逐字相同。
         let geometryXML = serializeGeometry(picture.geometryDefinition)
-        let spPrExtrasXML = [
+        let spPrExtras: [String] = [
             try serializeFill(picture.fill, elementId: id),
             try picture.outline.map(serializeLine) ?? "",
             picture.effectXML ?? "", picture.scene3dXML ?? "", picture.sp3dXML ?? "", picture.extLstXML ?? "",
-        ].filter { !$0.isEmpty }.map { "\n          \($0)" }.joined()
+        ]
+        let spPrExtrasXML: String = spPrExtras.filter { !$0.isEmpty }.map { "\n          \($0)" }.joined()
         // CT_Picture's sequence: nvPicPr, blipFill, spPr, style?, extLst?
         let styleXML = picture.styleXML.map { "\n        \($0)" } ?? ""
 
