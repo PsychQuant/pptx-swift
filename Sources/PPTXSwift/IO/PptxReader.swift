@@ -739,15 +739,24 @@ public struct PptxReader {
 
     // MARK: - Table
 
+    /// `a:tbl`（`CT_Table`：`tblPr?`、`tblGrid`、`tr*`）。合併資訊（`a:tc` 的
+    /// `gridSpan`／`rowSpan`／`hMerge`／`vMerge`）與 `id` 讀成 typed 欄位；沒有 typed
+    /// 模型的 `a:tblPr`、`a:tcPr`，以及 `a:gridCol`／`a:tr`／`a:tc` 的 `a:extLst`
+    /// 原樣保存（self-contained，同 `p:style` 的機制，PsychQuant/pptx-swift#11／
+    /// #12／#17）。
     private static func parseTable(_ tbl: XMLElement) throws -> DrawingTable {
         var table = DrawingTable()
+
+        if let tblPr = elementChildren(of: tbl).first(where: { $0.localName == "tblPr" }) {
+            table.tblPrXML = nonEmptyPropertiesXML(tblPr)
+        }
 
         // Grid columns
         let gridCols = try tbl.nodes(forXPath: "*[local-name()='tblGrid']/*[local-name()='gridCol']")
         for col in gridCols {
             guard let colElement = col as? XMLElement else { continue }
             let width = Int(colElement.attribute(forName: "w")?.stringValue ?? "0") ?? 0
-            table.columns.append(TableColumn(width: width))
+            table.columns.append(TableColumn(width: width, extLstXML: extensionListXML(in: colElement)))
         }
 
         // Rows
@@ -755,7 +764,7 @@ public struct PptxReader {
         for row in rows {
             guard let rowElement = row as? XMLElement else { continue }
             let height = Int(rowElement.attribute(forName: "h")?.stringValue ?? "0") ?? 0
-            var tableRow = TableRow(height: height)
+            var tableRow = TableRow(height: height, extLstXML: extensionListXML(in: rowElement))
 
             let cells = try rowElement.nodes(forXPath: "*[local-name()='tc']")
             for cell in cells {
@@ -766,6 +775,20 @@ public struct PptxReader {
                     tableCell.textBody = try parseTextBody(txBody)
                 }
 
+                // 合併資訊（#17）：`gridSpan`／`rowSpan` 是 `xsd:int`（預設 1），
+                // `hMerge`／`vMerge` 是 `xsd:boolean`（預設 false，"1" 與 "true"
+                // 都合法）。
+                tableCell.gridSpan = Int(cellElement.attribute(forName: "gridSpan")?.stringValue ?? "") ?? 1
+                tableCell.rowSpan = Int(cellElement.attribute(forName: "rowSpan")?.stringValue ?? "") ?? 1
+                tableCell.horizontalMerge = parseXSDBoolean(cellElement.attribute(forName: "hMerge")?.stringValue)
+                tableCell.verticalMerge = parseXSDBoolean(cellElement.attribute(forName: "vMerge")?.stringValue)
+                tableCell.cellId = cellElement.attribute(forName: "id")?.stringValue
+
+                if let tcPr = elementChildren(of: cellElement).first(where: { $0.localName == "tcPr" }) {
+                    tableCell.tcPrXML = nonEmptyPropertiesXML(tcPr)
+                }
+                tableCell.extLstXML = extensionListXML(in: cellElement)
+
                 tableRow.cells.append(tableCell)
             }
 
@@ -773,6 +796,19 @@ public struct PptxReader {
         }
 
         return table
+    }
+
+    /// `a:tblPr`／`a:tcPr` 的原樣 XML；沒有屬性也沒有子元素的空標籤回傳 `nil`
+    /// （與「沒有這個元素」同義，writer 兩種情況都寫空標籤，見
+    /// `DrawingTable.tblPrXML`／`TableCell.tcPrXML`）。
+    private static func nonEmptyPropertiesXML(_ element: XMLElement) -> String? {
+        guard !(element.attributes ?? []).isEmpty || !elementChildren(of: element).isEmpty else { return nil }
+        return selfContainedXMLString(for: element)
+    }
+
+    /// `parent` 的直接子元素 `a:extLst` 的原樣 XML，沒有則為 `nil`。
+    private static func extensionListXML(in parent: XMLElement) -> String? {
+        elementChildren(of: parent).first(where: { $0.localName == "extLst" }).map(selfContainedXMLString(for:))
     }
 
     // MARK: - Group Shape
